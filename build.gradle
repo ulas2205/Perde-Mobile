@@ -1,0 +1,10 @@
+// Perde Mobile — root build file (Faz 0 iskelet, bkz. PLAN.md)
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.5.1'
+    }
+}
