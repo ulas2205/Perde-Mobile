@@ -72,11 +72,13 @@ public class PerdeVpnService extends VpnService {
         String action = intent != null ? intent.getAction() : null;
 
         if ("com.prt.perde.START_TOR".equals(action)) {
-            // Faz 2: Tor kanalı
-            startTorChannel();
+            // Faz 2: Tor kanalı - ANR engeli: ağır iş arka planda
+            new Thread(this::startTorChannel, "PerdeTor").start();
         } else if ("com.prt.perde.STOP_TOR".equals(action)) {
-            stopTor();
-            closeTunnel();
+            new Thread(() -> {
+                stopTor();
+                closeTunnel();
+            }, "PerdeTorStop").start();
         } else {
             // Varsayılan tünel başlat (Faz 0)
             startDefaultTunnel();
