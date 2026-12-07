@@ -3,6 +3,19 @@
     <string name="app_name">Perde</string>
     <string name="status_stopped">Bağlı değil</string>
     <string name="status_skeleton">"İskelet sürüm — tünel Faz 1'de bağlanacak"</string>
+    <string name="status_connecting">Bağlanıyor...</string>
+    <string name="status_connected">Bağlı — %1$s</string>
+    <string name="status_disconnecting">Bağlantı kesiliyor...</string>
     <string name="start">Başlat</string>
     <string name="stop">Durdur</string>
+    <string name="import_profile">Profil İçe Aktar</string>
+    <string name="export_profile">Profil Dışa Aktar</string>
+    <string name="no_profile">Profil yok</string>
+    <string name="add_profile">Profil Ekle</string>
+    <string name="delete_profile">Profil Sil</string>
+    <string name="profile_edited">Profil Düzenlendi</string>
+    <string name="profile_import_success">Profil başarıyla içe aktarıldı</string>
+    <string name="profile_import_failed">Profil içe aktarma başarısız</string>
+    <string name="profile_export_success">Profil başarıyla dışa aktarıldı</string>
+    <string name="profile_export_failed">Profil dışa aktarma başarısız</string>
 </resources>

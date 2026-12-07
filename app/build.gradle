@@ -27,8 +27,11 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-}
 
-dependencies {
-    // Faz 0: bağımlılık yok (saf Android View). Kütüphaneler PLAN.md Faz 1+ ile gelecek.
+    // Native kütüphaneleri ayıklama (exec için - libtor.so binary, libinvizible.so)
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
