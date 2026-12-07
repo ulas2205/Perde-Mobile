@@ -35,3 +35,9 @@ android {
         }
     }
 }
+
+// Kütüphaneler
+dependencies {
+    // Faz 1: resmi WireGuard Android tunnel kütüphanesi (GoBackend)
+    implementation 'com.wireguard.android:tunnel:1.0.20260102'
+}

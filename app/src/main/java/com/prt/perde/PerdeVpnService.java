@@ -32,8 +32,6 @@ import java.util.regex.Pattern;
 public class PerdeVpnService extends VpnService {
     private static final String TAG = "PerdeVpnService";
     private ParcelFileDescriptor tunnel;
-    private String currentProfile = null;
-    private static final String PROFILE_KEY = "com.prt.perde.SET_PROFILE";
 
     // ---- Faz 2: Tor ----
     private static final String TOR_DIR_NAME = "tor";
@@ -73,23 +71,7 @@ public class PerdeVpnService extends VpnService {
     public int onStartCommand(android.content.Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
 
-        if ("com.prt.perde.SET_PROFILE".equals(action)) {
-            // WireGuard profili ayarı
-            currentProfile = intent.getStringExtra("profile");
-            if (currentProfile != null) {
-                // Profil parametrelerini ayıkla ve tüneli yapılandır
-                configureTunnelFromProfile(currentProfile);
-            }
-        } else if ("com.prt.perde.CONNECT_WITH_PROFILE".equals(action)) {
-            // Profil bazlı bağlantı (profil yoksa sadece tünel)
-            if (currentProfile != null) {
-                // Profil zaten ayarlanmış, tüneli yeniden başlat
-                configureTunnelFromProfile(currentProfile);
-            } else {
-                // Profil yok, sadece varsayılan tünel
-                startDefaultTunnel();
-            }
-        } else if ("com.prt.perde.START_TOR".equals(action)) {
+        if ("com.prt.perde.START_TOR".equals(action)) {
             // Faz 2: Tor kanalı
             startTorChannel();
         } else if ("com.prt.perde.STOP_TOR".equals(action)) {
@@ -125,73 +107,6 @@ public class PerdeVpnService extends VpnService {
             sendTunnelStatusBroadcast("Bağlı", "1.1.1.1");
         } else {
             sendTunnelStatusBroadcast("Bağlı değil", "1.1.1.1");
-        }
-    }
-
-    /** WireGuard profiline göre tünel yapılandırma */
-    private void configureTunnelFromProfile(String profile) {
-        // Önceki kanalları kapat
-        stopTor();
-        closeTunnel();
-
-        // Profil formatı: "PublicKey|Endpoint|DNS" (Endpoint: "host:port")
-        String[] parts = profile.split("\\|", -1);
-        if (parts.length < 2) {
-            Log.e(TAG, "Geçersiz profili formatı: " + profile);
-            startDefaultTunnel();
-            return;
-        }
-
-        String publicKey = parts[0];
-        String endpoint = parts[1];
-        String dns = (parts.length >= 3) ? parts[2] : "1.1.1.1";
-
-        // Endpoint'i parse et: "host:port"
-        String host = endpoint;
-        int port = 51820; // WireGuard default portu
-        if (endpoint.contains(":")) {
-            String[] epParts = endpoint.split(":", 2);
-            host = epParts[0];
-            try {
-                port = Integer.parseInt(epParts[1]);
-            } catch (NumberFormatException e) {
-                port = 51820;
-            }
-        }
-
-        Builder builder = new Builder();
-        builder.setSession(getString(R.string.app_name));
-
-        // WireGuard adresi: genellikle 10.0.0.2/24 veya 192.168.x.x
-        // Profilden Address al veya varsayılanı kullan
-        builder.addAddress("10.0.0.2", 24);
-
-        // Route: 0.0.0.0/0 tüm trafiği tünelin içine yönlendir
-        builder.addRoute("0.0.0.0", 0);
-
-        // DNS: profilden veya varsayılanı
-        if (dns != null && !dns.isEmpty()) {
-            builder.addDnsServer(dns);
-        } else {
-            builder.addDnsServer("1.1.1.1");
-        }
-
-        try {
-            tunnel = builder.establish();
-        } catch (Exception e) {
-            Log.e(TAG, "WireGuard tüneli kurulamadı, varsayılan tünel başlatılıyor", e);
-            startDefaultTunnel();
-            return;
-        }
-
-        if (tunnel != null) {
-            // Tünel kuruldu, activity'e bildirim gönder
-            Intent statusIntent = new Intent("com.prt.perde.TUNNEL_CONNECTED");
-            statusIntent.putExtra("dns", dns != null && !dns.isEmpty() ? dns : "1.1.1.1");
-            sendBroadcast(statusIntent);
-        } else {
-            Intent statusIntent = new Intent("com.prt.perde.TUNNEL_FAILED");
-            sendBroadcast(statusIntent);
         }
     }
 

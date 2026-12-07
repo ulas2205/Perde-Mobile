@@ -2,6 +2,7 @@ package com.prt.perde;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
@@ -9,19 +10,27 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
 import java.io.File;
-import java.util.regex.Pattern;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 /**
- * Perde Mobile ana ekranı (Faz 1: WireGuard profil entegrasyonu).
- * Profil içe/dışa aktarma ve tunnel kurulumu PLAN.md Faz 1 ile uygulanmıştır.
+ * Perde Mobile ana ekranı.
+ *
+ * Faz 0: Başlat/Durdur varsayılan tünel.
+ * Faz 1: WireGuard profili (.conf) içe aktarma + kaydetme + GoBackend tüneli.
+ * Faz 2: Tor kanalı (libtor + tun2socks→SOCKS5).
+ * Kanal geçişi tek VPN kısıtı nedeniyle önceki kanalı kapatır.
  */
 public class MainActivity extends Activity {
     private static final int VPN_REQUEST_CODE = 1001;
     private static final int PROFILE_IMPORT_CODE = 1002;
+
     private TextView statusView;
-    private String currentProfile = null;
-    private String pendingVpnAction = null;
+    private String currentProfilePath = null;   // kaydedilen .conf profil dosyası
+    private String pendingChannel = null;       // VPN izni bekleyen kanal: "wireguard"|"tor"|"plain"
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -41,7 +50,7 @@ public class MainActivity extends Activity {
         statusView.setText(R.string.status_stopped);
         root.addView(statusView);
 
-        // Profil yönetimi satırı
+        // ---- Faz 1: WireGuard profil yönetimi ----
         TextView profileLabel = new TextView(this);
         profileLabel.setText(R.string.import_profile);
         profileLabel.setTextSize(16);
@@ -54,25 +63,21 @@ public class MainActivity extends Activity {
         importBtn.setOnClickListener(v -> importProfile());
         root.addView(importBtn);
 
-        TextView note = new TextView(this);
-        note.setText(R.string.status_skeleton);
-        root.addView(note);
-
+        // ---- Kanal seçimi ----
         Button start = new Button(this);
-        start.setText(R.string.start);
-        start.setOnClickListener(v -> startVpn());
+        start.setText(R.string.start);                       // Faz1 WG / Faz0 varsayılan
+        start.setOnClickListener(v -> startWireGuardOrPlain());
         root.addView(start);
+
+        Button torStart = new Button(this);
+        torStart.setText("Tor ile Başlat");                  // Faz2
+        torStart.setOnClickListener(v -> startTorChannel());
+        root.addView(torStart);
 
         Button stop = new Button(this);
         stop.setText(R.string.stop);
         stop.setOnClickListener(v -> stopVpn());
         root.addView(stop);
-
-        // Faz 2: Tor kanalı
-        Button torStart = new Button(this);
-        torStart.setText("Tor ile Başlat");
-        torStart.setOnClickListener(v -> startTorChannel());
-        root.addView(torStart);
 
         setContentView(root);
         requestNotificationPermission();
@@ -84,104 +89,142 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ================= Faz 1: WireGuard =================
+
     private void importProfile() {
-        // Sistem dosya seçici ile .conf dosyası seçme
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("text/plain");
+        intent.setType("*/*");
         startActivityForResult(intent, PROFILE_IMPORT_CODE);
     }
 
-    private void handleImportedProfile(android.net.Uri uri) {
+    private void handleImportedProfile(Uri uri) {
         try {
-            // Dosyayı oku ve WireGuard profili parse et
-            File file = new File(uri.getPath());
-            if (!file.exists()) {
-                Toast.makeText(this, R.string.profile_import_failed, Toast.LENGTH_SHORT).show();
-                return;
+            File profilesDir = new File(getFilesDir(), "wireguard/profiles");
+            if (!profilesDir.exists() && !profilesDir.mkdirs()) {
+                // dizin oluşturulamadı
             }
 
-            String content = new String(java.nio.file.Files.readAllBytes(file.toPath()));
-            if (content == null || content.isEmpty()) {
-                Toast.makeText(this, R.string.profile_import_failed, Toast.LENGTH_SHORT).show();
-                return;
-            }
+            String name = deriveProfileName(uri);
+            File dest = new File(profilesDir, name);
 
-            // Basit WireGuard profili parsleme (PublicKey, Endpoint, Address)
-            String publicKey = null;
-            String endpoint = null;
-            String dns = null;
-
-            // Satır satır parsing
-            String[] lines = content.split("\\r?\\n");
-            for (String line : lines) {
-                line = line.trim();
-                if (line.startsWith("[Interface]")) {
-                    // Interface section başlıyor
-                } else if (line.startsWith("PrivateKey") || line.startsWith("Address") || line.startsWith("DNS") || line.startsWith("PublicKey")) {
-                    String[] parts = line.split("=", 2);
-                    if (parts.length == 2) {
-                        String key = parts[0].trim();
-                        String value = parts[1].trim();
-                        if (key.equals("PrivateKey")) {
-                            // PrivateKey yeterli, PublicKey çıkarılabilir veya farklı yerden
-                        } else if (key.equals("Address")) {
-                            // IP adresi
-                        } else if (key.equals("DNS")) {
-                            dns = value;
-                        } else if (key.equals("PublicKey")) {
-                            publicKey = value;
-                        }
-                    }
-                } else if (line.startsWith("[Peer]")) {
-                    // Peer section - Endpoint ve OtherPrivateKey
-                } else if (line.startsWith("Endpoint")) {
-                    String[] parts = line.split("=", 2);
-                    if (parts.length == 2) {
-                        endpoint = parts[1].trim();
-                    }
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(dest)) {
+                if (in == null) {
+                    throw new IllegalStateException("Dosya okunamadı");
+                }
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    out.write(buf, 0, read);
                 }
             }
 
-            if (publicKey == null || endpoint == null) {
-                Toast.makeText(this, "Geçersiz WireGuard profili: PublicKey veya Endpoint bulunamadı", Toast.LENGTH_SHORT).show();
-                return;
+            // Profilin gerçekten WireGuard .conf formatında olduğunu doğrula
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.FileReader(dest))) {
+                com.wireguard.config.Config.parse(reader);   // BadConfigException fırlatır
             }
 
-            // Profilı kaydet ve tüneli yapılandır
-            currentProfile = publicKey + "|" + endpoint + "|" + (dns != null ? dns : "1.1.1.1");
-            // PerdeVpnService'e profil gönder
-            Intent serviceIntent = new Intent(this, PerdeVpnService.class);
-            serviceIntent.setAction("com.prt.perde.SET_PROFILE");
-            serviceIntent.putExtra("profile", currentProfile);
-            startService(serviceIntent);
-
-            statusView.setText(R.string.status_connecting);
+            currentProfilePath = dest.getAbsolutePath();
+            statusView.setText(getString(R.string.status_stopped) + " — profil: " + name);
             Toast.makeText(this, R.string.profile_import_success, Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             e.printStackTrace();
-            Toast.makeText(this, R.string.profile_import_failed, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.profile_import_failed) + ": " + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
         }
     }
 
-        private void startVpn() {
-        if (currentProfile != null) {
-            // Profil bazlı bağlan
-            Intent serviceIntent = new Intent(this, PerdeVpnService.class);
-            serviceIntent.setAction("com.prt.perde.CONNECT_WITH_PROFILE");
-            startService(serviceIntent);
+    /** Dosya adını WireGuard'ın kabul ettiği güvenli hâle getir. */
+    private String deriveProfileName(Uri uri) {
+        String raw = null;
+        if (uri.getLastPathSegment() != null) {
+            raw = uri.getLastPathSegment();
+        }
+        if (raw == null || raw.isEmpty()) {
+            raw = "perde";
+        }
+        // Son / ayracından sonrası
+        int slash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf(':'));
+        if (slash >= 0 && slash + 1 < raw.length()) {
+            raw = raw.substring(slash + 1);
+        }
+        if (raw.toLowerCase().endsWith(".conf")) {
+            raw = raw.substring(0, raw.length() - 5);
+        }
+        // Geçersiz karakterleri temizle
+        StringBuilder sb = new StringBuilder();
+        for (char c : raw.toCharArray()) {
+            if (Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == '=' || c == '+' || c == '.') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
+        }
+        String name = sb.toString();
+        if (name.isEmpty() || WireGuardChannel.isNameInvalid(name)) {
+            name = "perde_profile";
+        }
+        return name + ".conf";
+    }
+
+    private void startWireGuardOrPlain() {
+        if (currentProfilePath != null) {
+            startWireGuard();
         } else {
-            // Varsayılan bağlan (sadece tünel kur, hiçbir trafiği iletme)
-            startService(new Intent(this, PerdeVpnService.class));
+            startPlainTunnel();
         }
     }
 
-    /** Faz 2: Tor kanalı başlat */
-    private void startTorChannel() {
-        // VPN izni kontrolü
+    private void startWireGuard() {
+        // Tek VPN: önceki kanalları kapat
+        stopPerdeService();
+
         Intent prepare = VpnService.prepare(this);
         if (prepare != null) {
-            pendingVpnAction = "com.prt.perde.START_TOR";
+            pendingChannel = "wireguard";
+            startActivityForResult(prepare, VPN_REQUEST_CODE);
+        } else {
+            doStartWireGuard();
+        }
+    }
+
+    private void doStartWireGuard() {
+        try {
+            WireGuardChannel.start(this, currentProfilePath, "perde_wg");
+            statusView.setText(getString(R.string.status_connected, "WireGuard"));
+        } catch (Exception e) {
+            e.printStackTrace();
+            statusView.setText(R.string.status_stopped);
+            Toast.makeText(this, "WireGuard bağlantısı kurulamadı: " + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ================= Faz 0 =================
+
+    private void startPlainTunnel() {
+        WireGuardChannel.stop(this);
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) {
+            pendingChannel = "plain";
+            startActivityForResult(prepare, VPN_REQUEST_CODE);
+        } else {
+            Intent serviceIntent = new Intent(this, PerdeVpnService.class);
+            startService(serviceIntent);
+        }
+    }
+
+    // ================= Faz 2: Tor =================
+
+    private void startTorChannel() {
+        // Tek VPN: WireGuard'ı kapat
+        WireGuardChannel.stop(this);
+
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) {
+            pendingChannel = "tor";
             startActivityForResult(prepare, VPN_REQUEST_CODE);
         } else {
             Intent serviceIntent = new Intent(this, PerdeVpnService.class);
@@ -190,25 +233,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ================= Durdur / Sonuçlar =================
+
     private void stopVpn() {
-        stopService(new Intent(this, PerdeVpnService.class));
+        WireGuardChannel.stop(this);
+        stopPerdeService();
         statusView.setText(R.string.status_stopped);
-        currentProfile = null;
+    }
+
+    private void stopPerdeService() {
+        stopService(new Intent(this, PerdeVpnService.class));
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+
         if (requestCode == VPN_REQUEST_CODE && resultCode == RESULT_OK) {
-            Intent serviceIntent = new Intent(this, PerdeVpnService.class);
-            if (pendingVpnAction != null) {
-                serviceIntent.setAction(pendingVpnAction);
-                pendingVpnAction = null;
+            String channel = pendingChannel;
+            pendingChannel = null;
+            if (channel == null) {
+                channel = "plain";
             }
-            startService(serviceIntent);
+            switch (channel) {
+                case "wireguard":
+                    if (currentProfilePath != null) {
+                        doStartWireGuard();
+                    }
+                    break;
+                case "tor":
+                    Intent torIntent = new Intent(this, PerdeVpnService.class);
+                    torIntent.setAction("com.prt.perde.START_TOR");
+                    startService(torIntent);
+                    break;
+                default:
+                    startService(new Intent(this, PerdeVpnService.class));
+                    break;
+            }
         }
+
         if (requestCode == PROFILE_IMPORT_CODE && resultCode == RESULT_OK && data != null) {
-            android.net.Uri uri = data.getData();
+            Uri uri = data.getData();
             if (uri != null) {
                 handleImportedProfile(uri);
             }

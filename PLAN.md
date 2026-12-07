@@ -61,12 +61,41 @@ mobilde birebir uygulanamaz. Mobil Perde'nin modeli:
   sunucu IP'si olduğu doğrulandı, bağlantı kesilince trafik duruyor veya
   doğrudan çıkıyor (ayar).
 
+**Durum (07.12.2026):** Implementasyon tamamlandı.
+- [x] `.conf` profil içe aktarma + kaydetme (`MainActivity` → `wireguard/profiles/`)
+- [x] `com.wireguard.android:tunnel:1.0.20260102` **GoBackend** entegrasyonu
+      (resmi WireGuard tunnel kütüphanesi); `Config.parse` tam WireGuard
+      `.conf` parsleme (PrivateKey/Address/DNS/[Peer]/AllowedIPs/Endpoint/…)
+- [x] `WireGuardChannel` - `GoBackend.setState(UP/DOWN, Config)`
+- [x] Kanal geçişi tek VPN kısıtı; DNS ayarı profil/ayar
+- [ ] Kabul testi **gerçek cihazda yapılamadı** (cihaz ADB ile erişilemedi,
+      07.12.2026); çıkış IP'si / kill davranışı koşulmadı, sadece
+      `assembleDebug` + manifest + APK içerik doğrulandı.
+
 ### Faz 2 — Tor kanalı
 - Tor binary çalıştırmak (asset'ten çıkarıp exec), kontrolü başlatmak.
 - tun2socks ile TCP trafiğini Tor SOCKS'e taşımak. **Bilinen sınır:**
   Tor UDP taşımaz; UDP uygulamaları bu kanalda çalışmayabilir — arayüzde
   dürüstçe belirtilir, DNS her zaman DNSCrypt üzerinden.
 - Kabul: Tor kanalıyla tarama çalışıyor, çıkış Tor IP'si, DNS sızıntısı yok.
+
+**Durum (07.12.2026):** Implementasyon tamamlandı.
+- [x] `libtor.so` (arm64-v8a, Android PIE; InviZible 1.0.20260102'den)
+      `nativeLibraryDir`'den exec; minimal `tor.conf` (SocksPort 9050,
+      DNSPort 5400, DataDirectory, ClientOnly, SafeLogging)
+- [x] tun2socks paket iletimi: `libinvizible.so` (InviZible; arm64-v8a)
+      `jni_init/jni_start/jni_socks5_for_tor(127.0.0.1,9050,…,5400)`
+      + `jni_run(tunFd, fwd53=true, …)`; JNI köprüsü
+      `pan.alexander.tordnscrypt.vpn.service.ServiceVPN`
+- [x] VPN tüneli `10.1.10.1/32`, route-all, DNS, `addDisallowedApplication`
+      (Tor kendi trafiği; routing loop engeli); `START_TOR`/`STOP_TOR`;
+      kanal geçişleri kapatıp açar
+- [x] `packagingOptions.jniLibs.useLegacyPackaging=true`
+- [x] Bilinen sınır: Tor UDP taşımaz; DNS her zaman DNSCrypt (Faz 3);
+      arayüzde dürüstçe belirtilecek
+- [ ] Kabul testi **gerçek cihazda yapılamadı** (cihaz ADB ile erişilemedi,
+      07.12.2026); Tor SOCKS kurulumu, çıkış IP'si, DNS sızıntısı
+      koşulmadı; sadece `assembleDebug` + APK içerik doğrulandı
 
 ### Faz 3 — DNSCrypt + uygulama ayrımı
 - dnscrypt-proxy'yi yerel çözücü yapmak (5354), engel listeleri (masaüstüyle aynı listeler).
