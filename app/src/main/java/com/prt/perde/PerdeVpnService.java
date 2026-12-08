@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -16,6 +17,8 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -87,6 +90,24 @@ public class PerdeVpnService extends VpnService {
         return START_STICKY;
     }
 
+    /** Kullanıcının "tünel dışında bırak" işaretlediği uygulamaları builder'a uygula. */
+    private void applyExcludedApps(Builder builder) {
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            Set<String> excluded = prefs.getStringSet("excluded_apps", new HashSet<>());
+            if (excluded == null) return;
+            for (String pkg : excluded) {
+                if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) continue;
+                try {
+                    builder.addDisallowedApplication(pkg);
+                } catch (Exception ignored) {
+                    // kaldırılmış paket vb. — yoksay
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /** Varsayılan tünel: 10.0.0.2 adresi, tüm trafiğe route */
     private void startDefaultTunnel() {
         // Önceki kanalları kapat
@@ -99,6 +120,7 @@ public class PerdeVpnService extends VpnService {
         builder.addRoute("0.0.0.0", 0);
         // Varsayılan DNS
         builder.addDnsServer("1.1.1.1");
+        applyExcludedApps(builder);
         try {
             tunnel = builder.establish();
         } catch (Exception e) {
@@ -209,6 +231,7 @@ public class PerdeVpnService extends VpnService {
             builder.addDisallowedApplication(getPackageName());
         } catch (Exception ignored) {
         }
+        applyExcludedApps(builder);
         // MTU iyileştirme
         try {
             // libinvizible MTU; güvenli varsayılan
