@@ -127,26 +127,26 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(20), dp(16), dp(28));
+        root.setPadding(dp(12), dp(14), dp(12), dp(20));
         scroll.addView(root);
 
         // ---- Başlık (masaüstündeki gibi) ----
-        TextView title = text(getString(R.string.app_name), 26, true, C_TEXT);
+        TextView title = text(getString(R.string.app_name), 21, true, C_TEXT);
         root.addView(title);
-        TextView subtitle = text("Linux Perde'nin mobil sürümü", 13, false, C_DIM);
+        TextView subtitle = text("Linux Perde'nin mobil sürümü", 12, false, C_DIM);
         root.addView(subtitle);
         subtitle.setLayoutParams(topMargin(subtitle.getLayoutParams(), 2));
 
         // ---- Durum kartı ----
         LinearLayout statusCard = card(root);
-        statusView = text(getString(R.string.status_stopped), 17, true, C_TEXT);
+        statusView = text(getString(R.string.status_stopped), 15, true, C_TEXT);
         statusCard.addView(statusView);
-        subStatusView = text("", 13, false, C_DIM);
+        subStatusView = text("", 12, false, C_DIM);
         statusCard.addView(subStatusView);
 
         // Kill switch satırı (masaüstündeki gibi; kalıcı tercih, etki Faz 5)
-        LinearLayout ksRow = row(statusCard, 12);
-        TextView ksLabel = text("Kill switch", 14, false, C_TEXT);
+        LinearLayout ksRow = row(statusCard, 8);
+        TextView ksLabel = text("Kill switch", 12, false, C_TEXT);
         ksLabel.setLayoutParams(weightParams(ksLabel));
         ksRow.addView(ksLabel);
         Switch ksSwitch = new Switch(this);
@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
             addLog("Kill switch " + (checked ? "açık" : "kapalı"));
         });
         ksRow.addView(ksSwitch);
-        TextView ksNote = text("VPN düşünce bağlantıyı keser (Faz 5)", 12, false, C_DIM);
+        TextView ksNote = text("VPN düşünce bağlantıyı keser (Faz 5)", 11, false, C_DIM);
         statusCard.addView(ksNote);
 
         // ---- Kanallar ----
@@ -167,13 +167,13 @@ public class MainActivity extends Activity {
         LinearLayout wgCard = card(root);
         LinearLayout wgRow = row(wgCard, 0);
         LinearLayout wgTexts = vertical(wgRow);
-        wgTexts.addView(text("WireGuard", 16, true, C_TEXT));
-        wgTexts.addView(text("Resmi WireGuard tüneli", 13, false, C_DIM));
+        wgTexts.addView(text("WireGuard", 14, true, C_TEXT));
+        wgTexts.addView(text("Resmi WireGuard tüneli", 12, false, C_DIM));
         wgToggleBtn = toggleButton();
         wgToggleBtn.setOnClickListener(v -> onWireGuardToggle());
         wgRow.addView(wgToggleBtn);
-        profileView = text("Profil yok", 13, false, C_DIM);
-        wgCard.addView(withTopMargin(profileView, 10));
+        profileView = text("Profil yok", 12, false, C_DIM);
+        wgCard.addView(withTopMargin(profileView, 8));
         Button importBtn = accentButton("Profil seç…");
         importBtn.setLayoutParams(topMargin(importBtn.getLayoutParams(), 8));
         importBtn.setOnClickListener(v -> importProfile());
@@ -183,35 +183,35 @@ public class MainActivity extends Activity {
         LinearLayout torCard = card(root);
         LinearLayout torRow = row(torCard, 0);
         LinearLayout torTexts = vertical(torRow);
-        torTexts.addView(text("Tor", 16, true, C_TEXT));
-        torTexts.addView(text("Tor ağı üzerinden (TCP; UDP uygulamaları çalışmayabilir)", 13, false, C_DIM));
+        torTexts.addView(text("Tor", 14, true, C_TEXT));
+        torTexts.addView(text("Tor ağı üzerinden (TCP; UDP uygulamaları çalışmayabilir)", 12, false, C_DIM));
         torToggleBtn = toggleButton();
         torToggleBtn.setOnClickListener(v -> onTorToggle());
         torRow.addView(torToggleBtn);
 
         // I2P kartı (Faz 4)
         LinearLayout i2pCard = card(root);
-        i2pCard.addView(text("I2P", 16, true, C_DIM));
-        i2pCard.addView(text("Yakında — Faz 4", 13, false, C_DIM));
+        i2pCard.addView(text("I2P", 14, true, C_DIM));
+        i2pCard.addView(text("Yakında — Faz 4", 12, false, C_DIM));
 
         // DNS kartı (Faz 3)
         LinearLayout dnsCard = card(root);
-        dnsCard.addView(text("DNS (DNSCrypt)", 16, true, C_TEXT));
-        dnsCard.addView(text("Yerel DNSCrypt yakında — Faz 3. Şu an profil DNS'i kullanılır.", 13, false, C_DIM));
+        dnsCard.addView(text("DNS (DNSCrypt)", 14, true, C_TEXT));
+        dnsCard.addView(text("Yerel DNSCrypt yakında — Faz 3. Şu an profil DNS'i kullanılır.", 12, false, C_DIM));
 
         // ---- Uygulamalar ----
         root.addView(sectionLabel("Uygulamalar"));
         LinearLayout appsCard = card(root);
-        TextView appsNote = text("Anahtarı açık uygulama tünel dışında kalır (Tor'da aktif; WireGuard'da yakında).", 13, false, C_DIM);
+        TextView appsNote = text("Anahtarı açık uygulama tünel dışında kalır (Tor'da aktif; WireGuard'da yakında).", 12, false, C_DIM);
         appsCard.addView(appsNote);
         appsList = new LinearLayout(this);
         appsList.setOrientation(LinearLayout.VERTICAL);
         ScrollView appsScroll = new ScrollView(this);
         appsScroll.setLayoutParams(topMargin(appsScroll.getLayoutParams(), 10));
-        appsScroll.getLayoutParams().height = dp(260);
+        appsScroll.getLayoutParams().height = dp(180);
         appsScroll.addView(appsList);
         appsCard.addView(appsScroll);
-        TextView appsLoading = text("Uygulama listesi yükleniyor…", 13, false, C_DIM);
+        TextView appsLoading = text("Uygulama listesi yükleniyor…", 12, false, C_DIM);
         appsList.addView(appsLoading);
 
         // ---- Günlük ----
@@ -296,11 +296,11 @@ public class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(roundedBg(C_CARD, 10));
-        int pad = dp(14);
+        int pad = dp(11);
         c.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(10);
+        lp.topMargin = dp(8);
         c.setLayoutParams(lp);
         parent.addView(c);
         return c;
@@ -311,7 +311,7 @@ public class MainActivity extends Activity {
         t.setLetterSpacing(0.12f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(18);
+        lp.topMargin = dp(14);
         lp.bottomMargin = dp(2);
         t.setLayoutParams(lp);
         return t;
@@ -321,11 +321,11 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(14);
+        b.setTextSize(13);
         b.setAllCaps(false);
         b.setBackground(roundedBg(C_ACCENT, 8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
         b.setLayoutParams(lp);
         return b;
     }
@@ -334,10 +334,10 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText("Başlat");
         b.setTextColor(Color.WHITE);
-        b.setTextSize(14);
+        b.setTextSize(13);
         b.setAllCaps(false);
         b.setBackground(roundedBg(C_STOP, 8));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(104), dp(42));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(88), dp(36));
         lp.leftMargin = dp(10);
         b.setLayoutParams(lp);
         return b;
@@ -424,11 +424,11 @@ public class MainActivity extends Activity {
             LinearLayout rowLayout = new LinearLayout(this);
             rowLayout.setOrientation(LinearLayout.HORIZONTAL);
             rowLayout.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            int padV = dp(6);
+            int padV = dp(4);
             rowLayout.setPadding(0, padV, 0, padV);
 
             ImageView icon = new ImageView(this);
-            icon.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
+            icon.setLayoutParams(new LinearLayout.LayoutParams(dp(32), dp(32)));
             try {
                 Drawable d = ai.loadIcon(pm);
                 if (d != null) icon.setImageDrawable(d);
@@ -455,7 +455,7 @@ public class MainActivity extends Activity {
             appsList.addView(rowLayout);
         }
         if (apps.isEmpty()) {
-            appsList.addView(text("Uygulama bulunamadı", 13, false, C_DIM));
+            appsList.addView(text("Uygulama bulunamadı", 12, false, C_DIM));
         }
     }
 
