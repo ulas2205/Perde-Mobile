@@ -60,6 +60,8 @@ public class PerdeVpnService extends VpnService {
     private static final int DNSCRYPT_PORT = 5354;
     private Process dnscryptProcess = null;
     private WgProxyServer wgProxy = null;
+    private static final int WG_GO_PORT = 9052;
+    private Process i2pdProcess = null;
     private static final int BLOCK_PROXY_PORT = 5355;
     private java.net.DatagramSocket blockProxySocket = null;
     private volatile boolean blockProxyRun = false;
@@ -372,11 +374,12 @@ public class PerdeVpnService extends VpnService {
         }
         Log.w(TAG, "Kernel WG baslatilamadi, userspace yedege dusuluyor");
         boolean wgOk = startUserspaceWg();
-        if (!wgOk) {
-            if (wgProxy == null) wgProxy = new WgProxyServer();
-            wgProxy.start();
-            Log.w(TAG, "WireGuard baslatilamadi, direkt proxy ile devam");
-        }
+        boolean i2pOkW = startI2pdIfNeeded();
+        if (wgProxy == null) wgProxy = new WgProxyServer();
+        wgProxy.fallbackSocksPort = wgOk ? WG_GO_PORT : 0;
+        wgProxy.i2pSocksPort = i2pOkW ? 4447 : 0;
+        wgProxy.start();
+        if (!wgOk) Log.w(TAG, "WireGuard baslatilamadi, direkt proxy ile devam");
         boolean dnsOk = false;
         try { dnsOk = startDnsCrypt(false); } catch (Exception ignored) { }
         int dnsPort = 0;
@@ -721,16 +724,15 @@ public class PerdeVpnService extends VpnService {
             nativeVPN.jni_start(nativeContext);
             nativeVPN.jni_socks5_for_tor(LOOPBACK, TOR_SOCKS_PORT, "", "", false, dnsJniPort);
             pan.alexander.tordnscrypt.vpn.service.ServiceVPN.torSocksConfigured = true;
-            // Proxy = WireGuard cikisi: once userspace WG (Go), olmazsa direkt dialer
+            // Proxy = dagitici (9051): .i2p -> i2pd, diger -> WG(Go)/direkt
             try {
                 boolean wgOk = startUserspaceWg();
-                if (!wgOk) {
-                    if (wgProxy == null) wgProxy = new WgProxyServer();
-                    wgProxy.start();
-                    Log.i(TAG, "Proxy cikisi: direkt dialer (Java SOCKS5)");
-                } else {
-                    Log.i(TAG, "Proxy cikisi: userspace WireGuard (Go)");
-                }
+                boolean i2pOk = startI2pdIfNeeded();
+                if (wgProxy == null) wgProxy = new WgProxyServer();
+                wgProxy.fallbackSocksPort = wgOk ? WG_GO_PORT : 0;
+                wgProxy.i2pSocksPort = i2pOk ? 4447 : 0;
+                wgProxy.start();
+                Log.i(TAG, "Proxy dagitici: WG=" + wgOk + " I2P=" + i2pOk);
                 nativeVPN.jni_socks5_for_proxy(LOOPBACK, WgProxyServer.PORT, "", "");
                 pan.alexander.tordnscrypt.vpn.service.ServiceVPN.proxySocksConfigured = true;
             } catch (Throwable ignored) {
@@ -799,6 +801,13 @@ public class PerdeVpnService extends VpnService {
     private void stopTor() {
         stopping = true;
         try { if (wgProxy != null) wgProxy.stop(); } catch (Exception ignored) { }
+        try {
+            if (i2pdProcess != null) {
+                i2pdProcess.destroy();
+                i2pdProcess.destroyForcibly();
+                i2pdProcess = null;
+            }
+        } catch (Exception ignored) { }
         try {
             Intent wgi = new Intent(this, WgProxyService.class);
             wgi.setAction(WgProxyService.ACTION_STOP_WG);
@@ -1137,6 +1146,80 @@ public class PerdeVpnService extends VpnService {
         }, "PerdeKernelStop").start();
     }
 
+    private File ensureI2pdBinary() {
+        try {
+            File out = new File(getFilesDir(), "i2pd");
+            if (!out.exists() || out.length() == 0 || !out.canExecute()) {
+                try { out.delete(); } catch (Exception ignored) { }
+                try (java.io.InputStream in = getAssets().open("i2pd");
+                     java.io.OutputStream os = new java.io.FileOutputStream(out)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (n > 0) os.write(buf, 0, n);
+                    }
+                }
+            }
+            try { android.system.Os.chmod(out.getAbsolutePath(), 0755); } catch (Exception ignored) { }
+            return out.canExecute() ? out : null;
+        } catch (Exception e) {
+            Log.w(TAG, "i2pd binary yok (asset eksik olabilir): " + e);
+            return null;
+        }
+    }
+
+    /** I2P isteyen uygulama varsa i2pd'yi baslatir (SOCKS :4447). */
+    private boolean startI2pdIfNeeded() {
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            if (!prefs.getBoolean("icons_migrated_v2", false)) return false;
+            if (prefs.getStringSet("app_i2p_on", new HashSet<>()).isEmpty()) return false;
+            if (i2pdProcess != null && i2pdProcess.isAlive()) return true;
+            File bin = ensureI2pdBinary();
+            if (bin == null) return false;
+            File dataDir = new File(getFilesDir(), "i2pd-data");
+            dataDir.mkdirs();
+            ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath(),
+                    "--datadir=" + dataDir.getAbsolutePath(),
+                    "--socksproxy.enabled=true",
+                    "--socksproxy.port=4447",
+                    "--http.enabled=false",
+                    "--sam.enabled=false",
+                    "--upnp.enabled=false",
+                    "--log.level=warn");
+            pb.redirectErrorStream(true);
+            i2pdProcess = pb.start();
+            final Process proc = i2pdProcess;
+            new Thread(() -> {
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
+                    while (r.readLine() != null) {
+                        // ciktiyi bosalt (log yok)
+                    }
+                } catch (Exception ignored) {
+                }
+            }, "PerdeI2pdDrain").start();
+            long deadline = System.currentTimeMillis() + 25000;
+            while (System.currentTimeMillis() < deadline) {
+                if (!proc.isAlive()) {
+                    Log.e(TAG, "i2pd sureci erken oldu");
+                    return false;
+                }
+                try (java.net.Socket s = new java.net.Socket()) {
+                    s.connect(new java.net.InetSocketAddress(LOOPBACK, 4447), 500);
+                    Log.i(TAG, "i2pd SOCKS hazir (:4447)");
+                    return true;
+                } catch (Exception ignored) {
+                    Thread.sleep(500);
+                }
+            }
+            Log.e(TAG, "i2pd SOCKS zaman asimi");
+            return false;
+        } catch (Throwable e) {
+            Log.e(TAG, "i2pd baslatilamadi", e);
+            return false;
+        }
+    }
+
     /** Secili WireGuard profiliyle userspace WG baslatir (ayrı süreçte); basariliysa true. */
     private boolean startUserspaceWg() {
         try {
@@ -1157,12 +1240,12 @@ public class PerdeVpnService extends VpnService {
             i.setAction(WgProxyService.ACTION_START_WG);
             i.putExtra("ipc", ipc);
             i.putExtra("locals", locals.toString());
-            i.putExtra("port", WgProxyServer.PORT);
+            i.putExtra("port", WG_GO_PORT);
             startService(i);
             long deadline = System.currentTimeMillis() + 8000;
             while (System.currentTimeMillis() < deadline) {
                 try (java.net.Socket s = new java.net.Socket()) {
-                    s.connect(new java.net.InetSocketAddress(LOOPBACK, WgProxyServer.PORT), 500);
+                    s.connect(new java.net.InetSocketAddress(LOOPBACK, WG_GO_PORT), 500);
                     Log.i(TAG, "userspace WG socks hazir (ayri surec)");
                     return true;
                 } catch (Exception ignored) {

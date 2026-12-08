@@ -114,9 +114,9 @@ public class MainActivity extends Activity {
     }
 
     // Uygulama simgeleri: ag / wifi / mobil / dnscrypt / vpn / tor (yanik = izinli/etkin)
-    private static final String[] APP_ICONS = {"🌐", "🛜", "📱", "🔒", "🛡️", "🧅"};
-    private static final String[] APP_ICON_KEYS = {"app_net_off", "app_wifi_only", "app_mobile_only", "app_dns_on", "app_vpn_on", "app_tor_on"};
-    private static final String[] APP_ICON_NAMES = {"Ağ", "WiFi", "Mobil veri", "DNSCrypt", "VPN", "Tor"};
+    private static final String[] APP_ICONS = {"🌐", "🛜", "📱", "🔒", "🛡️", "🧅", "🧄"};
+    private static final String[] APP_ICON_KEYS = {"app_net_off", "app_wifi_only", "app_mobile_only", "app_dns_on", "app_vpn_on", "app_tor_on", "app_i2p_on"};
+    private static final String[] APP_ICON_NAMES = {"Ağ", "WiFi", "Mobil veri", "DNSCrypt", "VPN", "Tor", "I2P"};
 
     private final HashMap<String, RowViews> rowViews = new HashMap<>();
     private Button wgToggleBtn;
@@ -277,7 +277,7 @@ public class MainActivity extends Activity {
         TextView ksNote = text("Tünel kesintisinde trafik sızmaz", 11, false, C_DIM);
         genelCard.addView(ksNote);
         // Ghost Mode: tum veri once VPN (WireGuard), sonra Tor uzerinden
-        LinearLayout ghostRow = row(genelCard, 12);
+        LinearLayout ghostRow = row(genelCard, 8);
         TextView ghostLabel = text("Ghost Mode", 13, true, C_TEXT);
         ghostLabel.setLayoutParams(weightParams(ghostLabel));
         ghostRow.addView(ghostLabel);
@@ -322,7 +322,7 @@ public class MainActivity extends Activity {
         TextView ghostNote = text("İstisnasız tüm veri önce WireGuard, sonra Tor", 11, false, C_DIM);
         genelCard.addView(ghostNote);
         // Ghost otomatik yeniden baslatma suresi (Graphene tarzi fuzuli sure)
-        LinearLayout grRow = row(genelCard, 12);
+        LinearLayout grRow = row(genelCard, 8);
         TextView grLabel = text("Otomatik yeniden başlatma", 12, false, C_TEXT);
         grLabel.setLayoutParams(weightParams(grLabel));
         grRow.addView(grLabel);
@@ -367,7 +367,7 @@ public class MainActivity extends Activity {
         genelCard.addView(vpnSettingsBtn);
 
         // IPv6 anahtari (masaustundeki gibi; varsayilan kapali)
-        LinearLayout v6Row = row(genelCard, 12);
+        LinearLayout v6Row = row(genelCard, 8);
         TextView v6Label = text("IPv6", 13, false, C_TEXT);
         v6Label.setLayoutParams(weightParams(v6Label));
         v6Row.addView(v6Label);
@@ -382,7 +382,7 @@ public class MainActivity extends Activity {
         v6Row.addView(v6Switch);
 
         // Tum trafigi durdur ana anahtari (kara delik tunel)
-        LinearLayout gbRow = row(genelCard, 12);
+        LinearLayout gbRow = row(genelCard, 8);
         TextView gbLabel = text("Tüm trafiği durdur", 13, false, C_TEXT);
         gbLabel.setLayoutParams(weightParams(gbLabel));
         gbRow.addView(gbLabel);
@@ -415,7 +415,6 @@ public class MainActivity extends Activity {
         // DNS kartı (Faz 3)
         LinearLayout dnsCard = card(pageChannels);
         dnsCard.addView(text("DNS (DNSCrypt)", 14, true, C_TEXT));
-        dnsCard.addView(text("Şifreli DNS (DNSCrypt) + engel listesi — Tor ve izleme modunda.", 12, false, C_DIM));
         Spinner blocklistSpinner = new Spinner(this);
         blocklistSpinner.setBackground(roundedBg(C_STOP, 8));
         String[] blLabels = {"Kapalı", "Reklam", "Reklam + İzleyiciler", "Kapsamlı"};
@@ -469,12 +468,9 @@ public class MainActivity extends Activity {
         LinearLayout wgRow = row(wgCard, 0);
         LinearLayout wgTexts = vertical(wgRow);
         wgTexts.addView(text("WireGuard", 14, true, C_TEXT));
-        wgTexts.addView(text("Resmi WireGuard tüneli", 12, false, C_DIM));
-        wgToggleBtn = toggleButton();
-        wgToggleBtn.setOnClickListener(v -> onWireGuardToggle());
-        wgRow.addView(wgToggleBtn);
+        wgTexts.addView(text("🛡️ simgesi yanan uygulamalar kernel WireGuard kullanır", 12, false, C_DIM));
         profileView = text("Profil yok", 12, false, C_DIM);
-        wgCard.addView(withTopMargin(profileView, 8));
+        wgCard.addView(withTopMargin(profileView, 4));
         profileView.setOnClickListener(v -> showProfileDialog());
         LinearLayout profileBtnRow = row(wgCard, 8);
         Button selectProfileBtn = accentButton("Profil seç…");
@@ -492,14 +488,11 @@ public class MainActivity extends Activity {
         LinearLayout torRow = row(torCard, 0);
         LinearLayout torTexts = vertical(torRow);
         torTexts.addView(text("Tor", 14, true, C_TEXT));
-        torTexts.addView(text("Tor ağı üzerinden (TCP; UDP uygulamaları çalışmayabilir)", 12, false, C_DIM));
-        torToggleBtn = toggleButton();
-        torToggleBtn.setOnClickListener(v -> onTorToggle());
-        torRow.addView(torToggleBtn);
+        torTexts.addView(text("🧅 simgesi yanan uygulamalar Tor kullanır (TCP; UDP çalışmayabilir)", 12, false, C_DIM));
         TextView nodesTitle = text("Düğümler  +", 13, true, C_ACCENT);
         LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ntLp.topMargin = dp(12);
+        ntLp.topMargin = dp(8);
         nodesTitle.setLayoutParams(ntLp);
         torCard.addView(nodesTitle);
         LinearLayout nodesBox = new LinearLayout(this);
@@ -537,11 +530,6 @@ public class MainActivity extends Activity {
             scheduleTorRestartIfActive("Strict Nodes");
         });
         strictRow.addView(strictSwitch);
-        // I2P kartı (Faz 4)
-        LinearLayout i2pCard = card(pageChannels);
-        i2pCard.addView(text("I2P", 14, true, C_DIM));
-        i2pCard.addView(text("Yakında — Faz 4", 12, false, C_DIM));
-
         // ---- Uygulamalar sayfasi ----
         pageApps.addView(sectionLabel("Uygulamalar"));
         LinearLayout appsCard = card(pageApps);
@@ -567,8 +555,6 @@ public class MainActivity extends Activity {
         appsCard.addView(searchField);
 
         LinearLayout bulkRow = row(appsCard, 10);
-        TextView bulkLabel = text("Tümü:", 13, true, C_TEXT);
-        bulkRow.addView(bulkLabel);
         headerIconViews = new TextView[APP_ICONS.length];
         for (int hi = 0; hi < APP_ICONS.length; hi++) {
             TextView hiv = text(APP_ICONS[hi], 16, false, C_TEXT);
@@ -908,7 +894,7 @@ public class MainActivity extends Activity {
         c.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
+        lp.topMargin = dp(6);
         c.setLayoutParams(lp);
         parent.addView(c);
         return c;
@@ -919,7 +905,7 @@ public class MainActivity extends Activity {
         t.setLetterSpacing(0.12f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(14);
+        lp.topMargin = dp(10);
         lp.bottomMargin = dp(2);
         t.setLayoutParams(lp);
         return t;
@@ -1722,7 +1708,7 @@ public class MainActivity extends Activity {
             for (ApplicationInfo ai : lastApps) setMembership("app_wifi_only", ai.packageName, false);
         }
         populateApps(lastApps);
-        addLog("Tümü: " + APP_ICON_NAMES[idx] + " " + (targetOn ? "açık" : "kapalı"));
+        addLog("Toplu: " + APP_ICON_NAMES[idx] + " " + (targetOn ? "açık" : "kapalı"));
         switch (idx) {
             case 0:
             case 1:
@@ -1740,6 +1726,32 @@ public class MainActivity extends Activity {
                 break;
             default:
                 break;
+        }
+    }
+
+    /** Secimlere gore kanallari otomatik yonetir: Tor/VPN simgesi yanan
+     *  uygulama varsa ilgili kanal acilir, hicbiri yoksa izlemeye donulur. */
+    private void evaluateChannels() {
+        try {
+            if ("blockall".equals(activeChannel)) return;
+            boolean ghost = prefs.getBoolean("ghost_mode", false);
+            boolean anyTor = !prefs.getStringSet("app_tor_on", new HashSet<>()).isEmpty();
+            boolean anyVpn = !prefs.getStringSet("app_vpn_on", new HashSet<>()).isEmpty();
+            boolean wantTor = ghost || anyTor;
+            if (wantTor) {
+                if (!"tor".equals(activeChannel)) startTorChannel();
+                return;
+            }
+            if (anyVpn) {
+                if (!"wireguard".equals(activeChannel)) startWireGuard();
+                return;
+            }
+            if ("tor".equals(activeChannel) || "wireguard".equals(activeChannel)) {
+                stopVpn();
+                monitorUserStopped = false;
+                mainHandler.postDelayed(this::maybeStartMonitor, 1500);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -1773,9 +1785,13 @@ public class MainActivity extends Activity {
             case 5:
                 scheduleTorRestartIfActive(label);
                 break;
+            case 6: // I2P: Tor kanalinda proxy zinciri; kanal durumu evaluate'de
+                scheduleTorRestartIfActive(label);
+                break;
             default:
                 break;
         }
+        evaluateChannels();
     }
 
     /** Tor ayarı değişince Tor aktifse yeniler (yapılandırma açılışta yazılır). */

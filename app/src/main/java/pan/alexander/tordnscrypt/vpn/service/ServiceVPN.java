@@ -522,11 +522,12 @@ public class ServiceVPN extends VpnService {
             refreshPrefsCache();
             java.util.Set<String> torOn;
             java.util.Set<String> vpnOn;
-            synchronized (UID_PKG) { torOn = cachedTorOn; vpnOn = cachedVpnOn; }
+            java.util.Set<String> i2pOn;
+            synchronized (UID_PKG) { torOn = cachedTorOn; vpnOn = cachedVpnOn; i2pOn = cachedI2pOn; }
             if (!proxySocksConfigured) return false;
             if (cachedGhost && torSocksConfigured) return false; // Ghost: her sey Tor'a (WG onun altinda)
             if (packageInOnSet(uid, torOn)) return false; // Tor oncelikli
-            boolean rp = packageInOnSet(uid, vpnOn);
+            boolean rp = packageInOnSet(uid, vpnOn) || packageInOnSet(uid, i2pOn);
             return rp;
         } catch (Exception e) {
             return false;
@@ -577,6 +578,7 @@ public class ServiceVPN extends VpnService {
     private static java.util.Set<String> cachedDnsOn = null; // null = herkes (migrasyon oncesi)
     private static java.util.Set<String> cachedTorOn = null;
     private static java.util.Set<String> cachedVpnOn = null;
+    private static java.util.Set<String> cachedI2pOn = null;
     private static volatile boolean cachedGhost = false;
     private static java.util.Set<String> cachedAllowBlocked = null;
     private static boolean cachedGlobalBlock = false;
@@ -612,12 +614,14 @@ public class ServiceVPN extends VpnService {
             java.util.Set<String> dnsOn = migrated ? p.getStringSet("app_dns_on", new HashSet<>()) : null;
             java.util.Set<String> torOn = migrated ? p.getStringSet("app_tor_on", new HashSet<>()) : null;
             java.util.Set<String> vpnOn = migrated ? p.getStringSet("app_vpn_on", new HashSet<>()) : null;
+            java.util.Set<String> i2pOn = migrated ? p.getStringSet("app_i2p_on", new HashSet<>()) : null;
             java.util.Set<String> al = p.getStringSet("allow_when_blocked_apps", new HashSet<>());
             synchronized (UID_PKG) {
                 cachedBlocked = bl;
                 cachedDnsOn = dnsOn;
                 cachedTorOn = torOn;
                 cachedVpnOn = vpnOn;
+                cachedI2pOn = i2pOn;
                 cachedAllowBlocked = al != null ? al : new HashSet<>();
                 cachedGlobalBlock = p.getBoolean("global_block", false);
                 cachedGhost = p.getBoolean("ghost_mode", false);

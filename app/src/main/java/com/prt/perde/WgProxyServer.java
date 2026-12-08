@@ -63,6 +63,66 @@ public class WgProxyServer {
         if (d != null) dialer = d;
     }
 
+    /** Zincir SOCKS portlari: WG (Go) ve I2P (i2pd). 0 = kapali. */
+    public volatile int fallbackSocksPort = 0;
+    public volatile int i2pSocksPort = 0;
+
+    /** Ust SOCKS'e zincir baglanti kurar; basariliysa tunellenmis soket doner. */
+    private Socket chainConnect(int socksPort, String host, int port, boolean isDomain) throws IOException {
+        Socket s = new Socket();
+        s.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), socksPort), 10000);
+        OutputStream o = s.getOutputStream();
+        InputStream in = s.getInputStream();
+        o.write(new byte[]{5, 1, 0});
+        o.flush();
+        byte[] greet = new byte[2];
+        readFullyStatic(in, greet);
+        if (greet[0] != 5 || greet[1] != 0) {
+            s.close();
+            throw new IOException("chain greeting fail");
+        }
+        ByteArrayOutputStream req = new ByteArrayOutputStream();
+        req.write(new byte[]{5, 1, 0});
+        if (isDomain) {
+            byte[] hb = host.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            req.write(3);
+            req.write(hb.length);
+            req.write(hb);
+        } else {
+            req.write(1);
+            req.write(InetAddress.getByName(host).getAddress());
+        }
+        req.write((port >> 8) & 0xFF);
+        req.write(port & 0xFF);
+        o.write(req.toByteArray());
+        o.flush();
+        byte[] rep = new byte[4];
+        readFullyStatic(in, rep);
+        if (rep[1] != 0) {
+            s.close();
+            throw new IOException("chain reply " + rep[1]);
+        }
+        int atyp = rep[3] & 0xFF;
+        int skip = atyp == 1 ? 4 : atyp == 4 ? 16 : 0;
+        if (atyp == 3) {
+            int len = in.read();
+            if (len < 0) throw new IOException("chain reply eof");
+            skip = len;
+        }
+        byte[] rest = new byte[skip + 2];
+        readFullyStatic(in, rest);
+        return s;
+    }
+
+    private static void readFullyStatic(InputStream in, byte[] b) throws IOException {
+        int off = 0;
+        while (off < b.length) {
+            int n = in.read(b, off, b.length - off);
+            if (n < 0) throw new EOFException();
+            off += n;
+        }
+    }
+
     public synchronized boolean start() {
         if (running) return true;
         try {
@@ -132,7 +192,19 @@ public class WgProxyServer {
                 return;
             }
             try {
-                upstream = dialer.dialTcp(req.addr, req.port);
+                String hostStr = req.host != null ? req.host
+                        : (req.addr != null ? req.addr.getHostAddress() : null);
+                boolean toI2p = hostStr != null && hostStr.toLowerCase(java.util.Locale.ROOT).endsWith(".i2p");
+                if (toI2p && i2pSocksPort > 0) {
+                    upstream = chainConnect(i2pSocksPort, hostStr, req.port, true);
+                } else if (fallbackSocksPort > 0 && req.addr != null) {
+                    upstream = chainConnect(fallbackSocksPort, req.addr.getHostAddress(), req.port, false);
+                } else if (req.addr != null) {
+                    upstream = dialer.dialTcp(req.addr, req.port);
+                } else {
+                    writeReply(out, 5);
+                    return;
+                }
             } catch (Exception e) {
                 writeReply(out, 5);
                 return;
@@ -275,6 +347,7 @@ public class WgProxyServer {
     private static class ParsedRequest {
         int cmd;
         InetAddress addr;
+        String host;
         int port;
     }
 
@@ -285,6 +358,7 @@ public class WgProxyServer {
         int atyp = in.read();
         if (ver != 5 || cmd < 0 || atyp < 0) return null;
         InetAddress addr;
+        String host = null;
         if (atyp == 1) {
             byte[] ip = readFully(in, 4);
             if (ip == null) return null;
@@ -294,7 +368,8 @@ public class WgProxyServer {
             if (len <= 0) return null;
             byte[] h = readFully(in, len);
             if (h == null) return null;
-            addr = InetAddress.getByName(new String(h, StandardCharsets.UTF_8));
+            host = new String(h, StandardCharsets.UTF_8);
+            try { addr = InetAddress.getByName(host); } catch (Exception ignored) { addr = null; }
         } else if (atyp == 4) {
             byte[] ip = readFully(in, 16);
             if (ip == null) return null;
@@ -308,6 +383,7 @@ public class WgProxyServer {
         ParsedRequest r = new ParsedRequest();
         r.cmd = cmd;
         r.addr = addr;
+        r.host = host;
         r.port = (p1 << 8) | p2;
         return r;
     }
