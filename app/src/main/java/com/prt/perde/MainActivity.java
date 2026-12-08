@@ -1643,6 +1643,7 @@ public class MainActivity extends Activity {
             scheduleTorRestartIfActive(label);
             if ("wireguard".equals(activeChannel)) restartWireGuardLive(label);
         }
+        evaluateChannels();
     }
 
     private void styleAppIcons(RowViews rv, String pkg) {
@@ -1659,6 +1660,14 @@ public class MainActivity extends Activity {
     private void reloadAppRulesLive() {
         Intent i = new Intent(this, PerdeVpnService.class);
         i.setAction("com.prt.perde.RELOAD_APP_RULES");
+        startService(i);
+    }
+
+    /** Tor kanali acikken VPN simgesi degistiyse kernel WG'yi canli senkronla. */
+    private void syncKernelWgLive() {
+        if (!"tor".equals(activeChannel)) return;
+        Intent i = new Intent(this, PerdeVpnService.class);
+        i.setAction("com.prt.perde.SYNC_KERNEL_WG");
         startService(i);
     }
 
@@ -1719,14 +1728,19 @@ public class MainActivity extends Activity {
                 break;
             case 4:
                 reloadAppRulesLive();
+                syncKernelWgLive();
                 if ("wireguard".equals(activeChannel)) restartWireGuardLive("toplu");
                 break;
             case 5:
                 scheduleTorRestartIfActive("toplu");
                 break;
+            case 6: // I2P: proxy zinciri degisir
+                scheduleTorRestartIfActive("toplu");
+                break;
             default:
                 break;
         }
+        evaluateChannels();
     }
 
     /** Secimlere gore kanallari otomatik yonetir: Tor/VPN simgesi yanan
@@ -1738,18 +1752,25 @@ public class MainActivity extends Activity {
             boolean anyTor = !prefs.getStringSet("app_tor_on", new HashSet<>()).isEmpty();
             boolean anyVpn = !prefs.getStringSet("app_vpn_on", new HashSet<>()).isEmpty();
             boolean wantTor = ghost || anyTor;
+            boolean wantWg = anyVpn && !ghost;
+
+            // Tor kanalinda kernel WG de ayakta kalabilir (cift cikis).
             if (wantTor) {
-                if (!"tor".equals(activeChannel)) startTorChannel();
-                return;
+                if (!"tor".equals(activeChannel)) {
+                    startTorChannel();
+                } else {
+                    syncKernelWgLive();
+                }
             }
-            if (anyVpn) {
+            if (wantWg && !"tor".equals(activeChannel)) {
                 if (!"wireguard".equals(activeChannel)) startWireGuard();
-                return;
             }
-            if ("tor".equals(activeChannel) || "wireguard".equals(activeChannel)) {
-                stopVpn();
-                monitorUserStopped = false;
-                mainHandler.postDelayed(this::maybeStartMonitor, 1500);
+            if (!wantTor && !wantWg) {
+                if ("tor".equals(activeChannel) || "wireguard".equals(activeChannel)) {
+                    stopVpn();
+                    monitorUserStopped = false;
+                    mainHandler.postDelayed(this::maybeStartMonitor, 1500);
+                }
             }
         } catch (Exception ignored) {
         }
@@ -1780,6 +1801,7 @@ public class MainActivity extends Activity {
                 break;
             case 4:
                 reloadAppRulesLive();
+                syncKernelWgLive();
                 if ("wireguard".equals(activeChannel)) restartWireGuardLive(label);
                 break;
             case 5:
@@ -2225,8 +2247,9 @@ public class MainActivity extends Activity {
 
     private void startTorChannel() {
         if (gbSwitch != null && gbSwitch.isChecked()) gbSwitch.setChecked(false);
-        // Tek VPN: WireGuard'ı kapat
-        WireGuardChannel.stop(this);
+        // NOT: kernel WG (perdewg) Tor kanalinin icinde yasar; burada durdurulmaz.
+        // Yalnizca eski userspace GoBackend kapatilir (cift Go runtime sorunu).
+        try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
 
         Intent prepare = VpnService.prepare(this);
         if (prepare != null) {

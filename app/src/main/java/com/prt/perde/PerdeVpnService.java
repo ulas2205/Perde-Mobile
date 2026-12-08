@@ -194,6 +194,25 @@ public class PerdeVpnService extends VpnService {
                 try { if (kernelWgActive) applyKernelRouting(); } catch (Exception ignored) { }
                 if (tunnel == null && !connected) stopSelf(startId);
             }, "PerdeAppRules").start();
+        } else if ("com.prt.perde.SYNC_KERNEL_WG".equals(action)) {
+            // Tor kanali acikken VPN simgesi yeni secildi: kernel WG canli baslatilir
+            new Thread(() -> {
+                try {
+                    boolean wantWg = !vpnOnApps().isEmpty();
+                    boolean torLive = connected && !kernelOwnedByChannel;
+                    if (wantWg && torLive) {
+                        if (!kernelWgActive && startKernelWg()) {
+                            applyKernelRouting();
+                            Log.i(TAG, "Kernel WG canli baslatildi (Tor kanali icinde)");
+                        }
+                    } else if (!wantWg && kernelWgActive && torLive) {
+                        stopKernelWg();
+                        Log.i(TAG, "Kernel WG kapatildi (VPN simgesi kaldirildi)");
+                    }
+                    try { applyBlockedApps(); } catch (Exception ignored) { }
+                } catch (Throwable ignored) { }
+                if (tunnel == null && !connected) stopSelf(startId);
+            }, "PerdeSyncKernelWg").start();
         } else if ("com.prt.perde.RELOAD_BLOCKLIST".equals(action)) {
             // Alan adi engeli eklendi/kaldirildi: listeyi + proxy kumelerini canli yenile
             new Thread(() -> {
