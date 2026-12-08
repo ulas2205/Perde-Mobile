@@ -384,7 +384,8 @@ public class ServiceVPN extends VpnService {
             ArrayList<String> dests = new ArrayList<>();
             for (Conn c : snapshot) {
                 if (lines.size() >= 60) break;
-                String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) || "dnsb".equals(c.dir) ? "⛔ " : "";
+                String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) || "dnsb".equals(c.dir)
+                        || (c.daddr != null && (c.dport == 853 || DOH_IPS.contains(c.daddr))) ? "⛔ " : "";
                 String time = fmt.format(new Date(c.lastSeen));
                 if ("dns".equals(c.dir) || "dnsb".equals(c.dir)) {
                     lines.add(mark + time + "  DNS  " + c.query + " → " + c.daddr);
@@ -444,13 +445,33 @@ public class ServiceVPN extends VpnService {
      * Varsayılan Allowed: yönlendirme yok, paket yapılandırılan SOCKS
      * üzerinden hedefe normal iletilir (filtre yok).
      */
+    /** Bilinen DoH/DoT uclarına çıkış DNS'i baypas eder; engellenince
+     *  uygulamalar tünel DNS'ine (proxy) düşer. Kendi paketimiz hariç. */
+    private boolean isDnsBypassForUid(int uid, String daddr, int dport) {
+        try {
+            if (daddr == null) return false;
+            String pkg = uid >= 0 ? packageForUidCached(uid) : null;
+            if (pkg != null && pkg.equals(getPackageName())) return false;
+            if (dport == 853) return true;
+            return DOH_IPS.contains(daddr);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static final java.util.HashSet<String> DOH_IPS = new java.util.HashSet<>(
+            java.util.Arrays.asList("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4",
+                    "9.9.9.9", "149.112.112.112", "94.140.14.14", "94.140.15.15",
+                    "208.67.222.222", "208.67.220.220"));
+
     public Allowed isAddressAllowed(Packet packet) {
         if (DIAG_ALLOW.incrementAndGet() <= 5 && packet != null) {
             Log.i("PerdeConn", "isAddressAllowed uid=" + packet.uid + " " + packet.daddr + ":" + packet.dport + " proto=" + packet.protocol);
         }
         try {
             if (packet != null && packet.uid >= 0) {
-                boolean stopped = isTrafficStoppedForUid(packet.uid);
+                boolean stopped = isTrafficStoppedForUid(packet.uid)
+                        || isDnsBypassForUid(packet.uid, packet.daddr, packet.dport);
                 packet.allowed = !stopped;
                 if (packet.daddr != null) {
                     registerConn(packet.uid, packet.daddr, packet.dport, packet.protocol,
