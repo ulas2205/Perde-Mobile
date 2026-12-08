@@ -134,7 +134,22 @@ public class PerdeWidgetProvider extends AppWidgetProvider {
                     if (path != null && new File(path).exists()) {
                         new Thread(() -> {
                             try {
-                                WireGuardChannel.start(context, path, "perde_wg");
+                                java.util.Set<String> wgExc;
+                                if (prefs.getBoolean("icons_migrated_v2", false)) {
+                                    wgExc = new java.util.HashSet<>();
+                                    java.util.Set<String> vpnOn = prefs.getStringSet("app_vpn_on", new java.util.HashSet<>());
+                                    android.content.pm.PackageManager pm = context.getPackageManager();
+                                    for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                                        if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                                        if (ai.packageName.equals(context.getPackageName())) continue;
+                                        if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+                                        if (!vpnOn.contains(ai.packageName)) wgExc.add(ai.packageName);
+                                    }
+                                } else {
+                                    wgExc = new java.util.HashSet<>(prefs.getStringSet("app_vpn_off", new java.util.HashSet<>()));
+                                    wgExc.addAll(prefs.getStringSet("excluded_apps", new java.util.HashSet<>()));
+                                }
+                                WireGuardChannel.start(context, path, "perde_wg", wgExc);
                             } catch (Exception ignored) {
                             }
                         }).start();

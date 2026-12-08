@@ -72,6 +72,8 @@ public class PerdeVpnService extends VpnService {
     private volatile boolean stopping = false;
     private volatile boolean connected = false;
     private final List<Integer> appliedBlockedUids = new ArrayList<>();
+    private final List<Integer> appliedWifiUids = new ArrayList<>();
+    private final List<Integer> appliedMobileUids = new ArrayList<>();
 
     // Bildirim kanalı oluştur (SDK 26+)
     @SuppressLint("UnspecifiedNotificationEnabled")
@@ -112,6 +114,12 @@ public class PerdeVpnService extends VpnService {
         } else if ("com.prt.perde.BLOCK_ALL".equals(action)) {
             // Tum trafigi durdur: paket iletimi olmayan kara delik tunel
             startBlackholeTunnel();
+        } else if ("com.prt.perde.RELOAD_APP_RULES".equals(action)) {
+            final android.content.Intent ruleIntent = intent;
+            new Thread(() -> {
+                try { applyBlockedApps(); } catch (Exception ignored) { }
+                if (tunnel == null && !connected) stopSelf(startId);
+            }, "PerdeAppRules").start();
         } else if ("com.prt.perde.RELOAD_BLOCKLIST".equals(action)) {
             // Alan adi engeli eklendi/kaldirildi: listeyi + proxy kumelerini canli yenile
             new Thread(() -> {
@@ -146,22 +154,56 @@ public class PerdeVpnService extends VpnService {
         return START_STICKY;
     }
 
-    /** Kullanıcının "tünel dışında bırak" işaretlediği uygulamaları builder'a uygula. */
-    private void applyExcludedApps(Builder builder) {
+    /** Seçili tercih kümelerinin birleşimi (yeni simge kümeleri + eski excluded_apps). */
+    private java.util.Set<String> offUnion(String... keys) {
+        java.util.Set<String> out = new HashSet<>();
         try {
             SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
-            Set<String> excluded = prefs.getStringSet("excluded_apps", new HashSet<>());
-            if (excluded == null) return;
-            for (String pkg : excluded) {
-                if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) continue;
-                try {
-                    builder.addDisallowedApplication(pkg);
-                } catch (Exception ignored) {
-                    // kaldırılmış paket vb. — yoksay
-                }
+            for (String k : keys) {
+                java.util.Set<String> v = prefs.getStringSet(k, null);
+                if (v != null) out.addAll(v);
             }
         } catch (Exception ignored) {
         }
+        return out;
+    }
+
+    /** Verilen uygulamaları builder'da tünel dışında bırakır. */
+    private void applyExcludedApps(Builder builder, java.util.Collection<String> pkgs) {
+        if (pkgs == null) return;
+        for (String pkg : pkgs) {
+            if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) continue;
+            try {
+                builder.addDisallowedApplication(pkg);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Tor tünelinde dislanacaklar: yeni modelde tor_on olmayanlar;
+     *  migrasyon olmadiysa eski app_tor_off/excluded_apps kumesi. */
+    private java.util.Set<String> torExcluded() {
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            if (prefs.getBoolean("icons_migrated_v2", false)) {
+                java.util.Set<String> on = prefs.getStringSet("app_tor_on", new HashSet<>());
+                java.util.Set<String> out = new HashSet<>();
+                android.content.pm.PackageManager pm = getPackageManager();
+                for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                    if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                    if (ai.packageName.equals(getPackageName())) continue;
+                    if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+                    if (!on.contains(ai.packageName)) out.add(ai.packageName);
+                }
+                return out;
+            }
+        } catch (Exception ignored) {
+        }
+        return offUnion("app_tor_off", "excluded_apps");
+    }
+
+    private void applyExcludedApps(Builder builder) {
+        applyExcludedApps(builder, offUnion("excluded_apps"));
     }
 
     /** Kara delik tünelinde internete cikabilenler: sadece "trafik durdurulunca izin ver" isaretliler. */
@@ -183,6 +225,7 @@ public class PerdeVpnService extends VpnService {
 
     /** Tüm trafiği durdur: iletimi olmayan kara delik tünel (istisnalar: Direkt modundakiler). */
     private void startBlackholeTunnel() {
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = 0;
         stopTor();
         closeTunnel();
         stopping = false;
@@ -257,7 +300,7 @@ public class PerdeVpnService extends VpnService {
         builder.addDnsServer("1.1.1.1");
         applyKillSwitch(builder);
         applyOptionalIpv6(builder);
-        applyExcludedApps(builder);
+        // Izleme: tum uygulamalar yakalanir (kayit amacli); dislama yok.
         // Kendi soketlerimiz (native direkt iletim) tunelden disari cikmali;
         // yoksa tünele geri donup kisir dongu olur. Diger uygulamalar yakalanir.
         try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
@@ -283,7 +326,10 @@ public class PerdeVpnService extends VpnService {
             final boolean fDnsOk = dnsOk;
             if (fDnsOk) {
                 int monDnsPort = startDnsBlockProxy() ? BLOCK_PROXY_PORT : DNSCRYPT_PORT;
+                pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = monDnsPort;
                 try { nativeVPN.jni_socks5_for_tor("", 0, "", "", false, monDnsPort); } catch (Throwable ignored) { }
+            } else {
+                pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = 0;
             }
             final int tunFd = tunnel.getFd();
             final long ctx = nativeContext;
@@ -407,6 +453,7 @@ public class PerdeVpnService extends VpnService {
         // DNSCrypt: Tor SOCKS hazir; sifreli DNS + engel listeleri (varsa)
         boolean dnsCryptOk = startDnsCrypt(true);
         int dnsJniPort = dnsCryptOk ? (startDnsBlockProxy() ? BLOCK_PROXY_PORT : DNSCRYPT_PORT) : TOR_DNS_PORT;
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = dnsJniPort;
 
         // ---- 4. VPN tüneli ----
         Builder builder = new Builder();
@@ -421,7 +468,7 @@ public class PerdeVpnService extends VpnService {
             builder.addDisallowedApplication(getPackageName());
         } catch (Exception ignored) {
         }
-        applyExcludedApps(builder);
+        applyExcludedApps(builder, torExcluded());
         // MTU iyileştirme
         try {
             // libinvizible MTU; güvenli varsayılan
@@ -939,54 +986,82 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
-    /** Engelli uygulamalar icin iptables cikti kurallari (root varsa, yoksa sessizce gec). */
-    private void applyBlockedApps() {
-        final List<Integer> uids = new ArrayList<>();
-        try {
-            Set<String> blocked = getSharedPreferences("perde_prefs", MODE_PRIVATE)
-                    .getStringSet("blocked_apps", new HashSet<>());
-            if (blocked == null || blocked.isEmpty()) return;
-            for (String pkg : blocked) {
-                try {
-                    uids.add(getPackageManager().getApplicationInfo(pkg, 0).uid);
-                } catch (Exception ignored) {
-                }
+    private List<Integer> uidsFor(java.util.Collection<String> pkgs) {
+        List<Integer> out = new ArrayList<>();
+        if (pkgs == null) return out;
+        for (String pkg : pkgs) {
+            try {
+                out.add(getPackageManager().getApplicationInfo(pkg, 0).uid);
+            } catch (Exception ignored) {
             }
+        }
+        return out;
+    }
+
+    private static void appendRule(StringBuilder cmd, String verb, int uid, String iface) {
+        String spec = "OUTPUT -m owner --uid-owner " + uid + (iface != null ? " -o " + iface : "") + " -j DROP";
+        cmd.append("iptables -").append(verb).append(" ").append(spec).append("; ");
+        cmd.append("ip6tables -").append(verb).append(" ").append(spec).append("; ");
+    }
+
+    /** Uygulama kurallari: ağ engeli + WiFi/mobil arayüz kısıtları (root varsa). */
+    private void applyBlockedApps() {
+        final List<Integer> netUids;
+        final List<Integer> wifiUids;
+        final List<Integer> mobileUids;
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            java.util.Set<String> netOff = new HashSet<>(prefs.getStringSet("blocked_apps", new HashSet<>()));
+            java.util.Set<String> v = prefs.getStringSet("app_net_off", null);
+            if (v != null) netOff.addAll(v);
+            netUids = uidsFor(netOff);
+            // Yeni model: app_wifi_only = yalnizca WiFi (mobilde engel -> rmnet),
+            // app_mobile_only = yalnizca mobil (WiFi'de engel -> wlan).
+            // Listeler appendRule'da arayuzleriyle eslesir: wifiUids=wlan engeli.
+            wifiUids = uidsFor(prefs.getStringSet("app_mobile_only", new HashSet<>()));
+            mobileUids = uidsFor(prefs.getStringSet("app_wifi_only", new HashSet<>()));
         } catch (Exception e) {
             return;
         }
-        if (uids.isEmpty()) return;
         new Thread(() -> {
             StringBuilder cmd = new StringBuilder();
-            for (int uid : uids) {
-                cmd.append("iptables -I OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
-                cmd.append("ip6tables -I OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
+            synchronized (appliedBlockedUids) {
+                for (int uid : appliedBlockedUids) appendRule(cmd, "D", uid, null);
+                for (int uid : appliedWifiUids) appendRule(cmd, "D", uid, "wlan+");
+                for (int uid : appliedMobileUids) appendRule(cmd, "D", uid, "rmnet+");
             }
-            if (runSu(cmd.toString())) {
+            for (int uid : netUids) appendRule(cmd, "I", uid, null);
+            for (int uid : wifiUids) appendRule(cmd, "I", uid, "wlan+");
+            for (int uid : mobileUids) appendRule(cmd, "I", uid, "rmnet+");
+            if (cmd.length() > 0 && runSu(cmd.toString())) {
                 synchronized (appliedBlockedUids) {
-                    appliedBlockedUids.clear();
-                    appliedBlockedUids.addAll(uids);
+                    appliedBlockedUids.clear(); appliedBlockedUids.addAll(netUids);
+                    appliedWifiUids.clear(); appliedWifiUids.addAll(wifiUids);
+                    appliedMobileUids.clear(); appliedMobileUids.addAll(mobileUids);
                 }
-                Log.i(TAG, "Engelli uygulama kurallari uygulandi: " + uids.size());
-            } else {
-                Log.i(TAG, "Engelli kurallari uygulanamadi (root yok ya da yetki yok)");
+                Log.i(TAG, "Uygulama kurallari: ag=" + netUids.size() + " wifi=" + wifiUids.size() + " mobil=" + mobileUids.size());
             }
         }, "PerdeBlocked").start();
     }
 
     private void clearBlockedApps() {
-        final List<Integer> uids;
+        final List<Integer> netOld;
+        final List<Integer> wifiOld;
+        final List<Integer> mobileOld;
         synchronized (appliedBlockedUids) {
-            if (appliedBlockedUids.isEmpty()) return;
-            uids = new ArrayList<>(appliedBlockedUids);
+            if (appliedBlockedUids.isEmpty() && appliedWifiUids.isEmpty() && appliedMobileUids.isEmpty()) return;
+            netOld = new ArrayList<>(appliedBlockedUids);
+            wifiOld = new ArrayList<>(appliedWifiUids);
+            mobileOld = new ArrayList<>(appliedMobileUids);
             appliedBlockedUids.clear();
+            appliedWifiUids.clear();
+            appliedMobileUids.clear();
         }
         new Thread(() -> {
             StringBuilder cmd = new StringBuilder();
-            for (int uid : uids) {
-                cmd.append("iptables -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
-                cmd.append("ip6tables -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
-            }
+            for (int uid : netOld) appendRule(cmd, "D", uid, null);
+            for (int uid : wifiOld) appendRule(cmd, "D", uid, "wlan+");
+            for (int uid : mobileOld) appendRule(cmd, "D", uid, "rmnet+");
             runSu(cmd.toString());
         }, "PerdeUnblocked").start();
     }

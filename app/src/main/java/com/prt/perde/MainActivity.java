@@ -108,11 +108,15 @@ public class MainActivity extends Activity {
     private Switch gbSwitch = null;
 
     private static class RowViews {
-        Button modeBtn;
-        Button[] chips;
+        TextView[] icons;
         View section;
         Switch fbSwitch;
     }
+
+    // Uygulama simgeleri: ag / wifi / mobil / dnscrypt / vpn / tor (yanik = izinli/etkin)
+    private static final String[] APP_ICONS = {"\uD83C\uDF10", "\uD83D\uDCF6", "\uD83D\uDCF1", "\uD83D\uDD12", "\uD83D\uDEE1\uFE0F", "\uD83E\uDDC5"};
+    private static final String[] APP_ICON_KEYS = {"app_net_off", "app_wifi_only", "app_mobile_only", "app_dns_on", "app_vpn_on", "app_tor_on"};
+    private static final String[] APP_ICON_NAMES = {"Ağ", "WiFi", "Mobil veri", "DNSCrypt", "VPN", "Tor"};
 
     private final HashMap<String, RowViews> rowViews = new HashMap<>();
     private Button wgToggleBtn;
@@ -452,7 +456,7 @@ public class MainActivity extends Activity {
         // ---- Uygulamalar sayfasi ----
         pageApps.addView(sectionLabel("Uygulamalar"));
         LinearLayout appsCard = card(pageApps);
-        TextView appsNote = text("Anahtarı açık uygulama tünel dışında kalır (Tor'da aktif; WireGuard'da yakında).", 12, false, C_DIM);
+        TextView appsNote = text("Simgeler: \uD83C\uDF10 ag (yesil=acik) \u00B7 \uD83D\uDCF6 yalnizca WiFi \u00B7 \uD83D\uDCF1 yalnizca mobil \u00B7 \uD83D\uDD12 DNSCrypt \u00B7 \uD83D\uDEE1\uFE0F VPN \u00B7 \uD83E\uDDC5 Tor. Sonuk simge = o yol kapali.", 12, false, C_DIM);
         appsCard.addView(appsNote);
         appsList = new LinearLayout(this);
         appsList.setOrientation(LinearLayout.VERTICAL);
@@ -474,11 +478,11 @@ public class MainActivity extends Activity {
         appsCard.addView(searchField);
 
         LinearLayout bulkRow = row(appsCard, 10);
-        Button bulkTunnel = accentButton("Tümünü tünelde yap");
+        Button bulkTunnel = accentButton("Tümünü aç");
         bulkTunnel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
         bulkTunnel.setOnClickListener(v -> applyBulkMode(0));
         bulkRow.addView(bulkTunnel);
-        Button bulkDirect = accentButton("Tümünü direkt yap");
+        Button bulkDirect = accentButton("Tümünü engelle");
         bulkDirect.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
         ((LinearLayout.LayoutParams) bulkDirect.getLayoutParams()).leftMargin = dp(8);
         bulkDirect.setOnClickListener(v -> applyBulkMode(1));
@@ -616,6 +620,17 @@ public class MainActivity extends Activity {
                 prefs.edit().putStringSet("tor_excluded_countries", fiveEyes).apply();
             }
             prefs.edit().putBoolean("tor_nodes_v2_migrated", true).apply();
+        }
+        if (!prefs.getBoolean("icons_migrated_v1", false)) {
+            Set<String> blk0 = prefs.getStringSet("blocked_apps", new HashSet<>());
+            Set<String> exc0 = prefs.getStringSet("excluded_apps", new HashSet<>());
+            prefs.edit()
+                    .putStringSet("app_net_off", new HashSet<>(blk0))
+                    .putStringSet("app_tor_off", new HashSet<>(exc0))
+                    .putStringSet("app_vpn_off", new HashSet<>(exc0))
+                    .putStringSet("blocked_apps", new HashSet<>())
+                    .putStringSet("excluded_apps", new HashSet<>())
+                    .putBoolean("icons_migrated_v1", true).apply();
         }
         if (!prefs.contains("tor_exclude_enabled")) {
             prefs.edit().putBoolean("tor_exclude_enabled", true).apply();
@@ -960,15 +975,32 @@ public class MainActivity extends Activity {
     }
 
     private void applyBulkMode(int mode) {
-        Set<String> exc = new HashSet<>();
-        Set<String> blk = new HashSet<>();
+        SharedPreferences.Editor ed = prefs.edit();
         if (mode == 1) {
-            for (ApplicationInfo ai : lastApps) exc.add(ai.packageName);
+            Set<String> all = new HashSet<>();
+            for (ApplicationInfo ai : lastApps) all.add(ai.packageName);
+            ed.putStringSet("app_net_off", all)
+                    .putStringSet("app_wifi_only", new HashSet<>())
+                    .putStringSet("app_mobile_only", new HashSet<>())
+                    .putStringSet("app_dns_on", new HashSet<>())
+                    .putStringSet("app_tor_on", new HashSet<>())
+                    .putStringSet("app_vpn_on", new HashSet<>())
+                    .apply();
+            addLog("Tüm uygulamalar engellendi");
+        } else {
+            ed.putStringSet("app_net_off", new HashSet<>())
+                    .putStringSet("app_wifi_only", new HashSet<>())
+                    .putStringSet("app_mobile_only", new HashSet<>())
+                    .putStringSet("app_dns_on", new HashSet<>())
+                    .putStringSet("app_tor_on", new HashSet<>())
+                    .putStringSet("app_vpn_on", new HashSet<>())
+                    .apply();
+            addLog("Tüm uygulamalar açıldı (internet açık, yönlendirme yok)");
         }
-        prefs.edit().putStringSet("excluded_apps", exc).putStringSet("blocked_apps", blk).apply();
         populateApps(lastApps);
-        addLog(mode == 1 ? "Tüm uygulamalar direkt moda alındı" : "Tüm uygulamalar tünel moduna alındı");
-        scheduleTunnelRestartForExclusions("toplu");
+        reloadAppRulesLive();
+        scheduleTorRestartIfActive("toplu");
+        if ("wireguard".equals(activeChannel)) restartWireGuardLive("toplu");
     }
 
     private void exportLog() {
@@ -1238,6 +1270,43 @@ public class MainActivity extends Activity {
 
     // ================= Uygulamalar listesi =================
 
+    /** Simge modeline gecis: eski modlardan yeni kumelelere tasima.
+     *  Daha once tunelde olan uygulama yeni modelde Tor+Vpn+DNS yanik gelir;
+     *  hicbir sey yoksa tum simgeler sonuk (internet acik/direkt) baslar. */
+    private void migrateIconsV2(java.util.List<ApplicationInfo> apps) {
+        if (prefs.getBoolean("icons_migrated_v2", false)) return;
+        java.util.Set<String> all = new HashSet<>();
+        for (ApplicationInfo ai : apps) all.add(ai.packageName);
+        java.util.Set<String> torOn = new HashSet<>(all);
+        torOn.removeAll(prefs.getStringSet("app_tor_off", new HashSet<>()));
+        torOn.removeAll(prefs.getStringSet("excluded_apps", new HashSet<>()));
+        java.util.Set<String> vpnOn = new HashSet<>(all);
+        vpnOn.removeAll(prefs.getStringSet("app_vpn_off", new HashSet<>()));
+        vpnOn.removeAll(prefs.getStringSet("excluded_apps", new HashSet<>()));
+        java.util.Set<String> dnsOn = new HashSet<>(all);
+        dnsOn.removeAll(prefs.getStringSet("app_dns_off", new HashSet<>()));
+        java.util.Set<String> netOff = new HashSet<>(prefs.getStringSet("blocked_apps", new HashSet<>()));
+        java.util.Set<String> v = prefs.getStringSet("app_net_off", null);
+        if (v != null) netOff.addAll(v);
+        java.util.Set<String> wifiOnly = new HashSet<>(prefs.getStringSet("app_mobile_off", new HashSet<>()));
+        java.util.Set<String> mobileOnly = new HashSet<>(prefs.getStringSet("app_wifi_off", new HashSet<>()));
+        prefs.edit()
+                .putStringSet("app_tor_on", torOn)
+                .putStringSet("app_vpn_on", vpnOn)
+                .putStringSet("app_dns_on", dnsOn)
+                .putStringSet("app_net_off", netOff)
+                .putStringSet("app_wifi_only", wifiOnly)
+                .putStringSet("app_mobile_only", mobileOnly)
+                .putStringSet("blocked_apps", new HashSet<>())
+                .putStringSet("excluded_apps", new HashSet<>())
+                .putStringSet("app_tor_off", new HashSet<>())
+                .putStringSet("app_vpn_off", new HashSet<>())
+                .putStringSet("app_dns_off", new HashSet<>())
+                .putStringSet("app_wifi_off", new HashSet<>())
+                .putStringSet("app_mobile_off", new HashSet<>())
+                .putBoolean("icons_migrated_v2", true).apply();
+    }
+
     private void loadApps() {
         new Thread(() -> {
             PackageManager pm = getPackageManager();
@@ -1252,6 +1321,7 @@ public class MainActivity extends Activity {
             }
             userApps.sort((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(
                     a.loadLabel(pm).toString(), b.loadLabel(pm).toString()));
+            migrateIconsV2(userApps);
             runOnUiThread(() -> populateApps(userApps));
         }).start();
     }
@@ -1279,8 +1349,6 @@ public class MainActivity extends Activity {
     private void renderApps(List<ApplicationInfo> apps) {
         rowViews.clear();
         PackageManager pm = getPackageManager();
-        Set<String> excluded = new HashSet<>(prefs.getStringSet("excluded_apps", new HashSet<>()));
-        Set<String> blocked = new HashSet<>(prefs.getStringSet("blocked_apps", new HashSet<>()));
         Set<String> allowWhenBlocked = new HashSet<>(prefs.getStringSet("allow_when_blocked_apps", new HashSet<>()));
         appsList.removeAllViews();
         // "Trafik durdurulunca izin ver" isaretli uygulamalar en ustte
@@ -1294,7 +1362,6 @@ public class MainActivity extends Activity {
         for (ApplicationInfo ai : sorted) {
             String pkg = ai.packageName;
             String label = ai.loadLabel(pm).toString();
-            int mode = blocked.contains(pkg) ? 2 : (excluded.contains(pkg) ? 1 : 0);
 
             LinearLayout block = new LinearLayout(this);
             block.setOrientation(LinearLayout.VERTICAL);
@@ -1322,17 +1389,21 @@ public class MainActivity extends Activity {
             labelView.setLayoutParams(lp);
             headerRow.addView(labelView);
 
-            Button modeBtn = new Button(this);
-            modeBtn.setAllCaps(false);
-            modeBtn.setTextColor(Color.WHITE);
-            modeBtn.setTextSize(12);
-            modeBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(84), dp(34)));
-            styleModeButton(modeBtn, mode);
-            modeBtn.setOnClickListener(v -> {
-                int cur = appModeOf(pkg);
-                setAppMode(pkg, (cur + 1) % 3, label);
-            });
-            headerRow.addView(modeBtn);
+            LinearLayout iconsRow = new LinearLayout(this);
+            iconsRow.setOrientation(LinearLayout.HORIZONTAL);
+            iconsRow.setGravity(android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.END);
+            TextView[] iconViews = new TextView[APP_ICONS.length];
+            for (int ii = 0; ii < APP_ICONS.length; ii++) {
+                TextView iv = text(APP_ICONS[ii], 16, false, C_TEXT);
+                iv.setPadding(dp(5), dp(4), dp(5), dp(4));
+                iv.setMinimumWidth(dp(34));
+                iv.setGravity(android.view.Gravity.CENTER);
+                final int iconIdx = ii;
+                iv.setOnClickListener(v -> toggleAppIcon(pkg, label, iconIdx));
+                iconsRow.addView(iv);
+                iconViews[ii] = iv;
+            }
+            headerRow.addView(iconsRow);
 
             // Acilir bolum: mod secimi + tunel durunca izin
             LinearLayout section = new LinearLayout(this);
@@ -1340,27 +1411,6 @@ public class MainActivity extends Activity {
             section.setVisibility(View.GONE);
             section.setPadding(dp(42), dp(4), 0, dp(10));
             block.addView(section);
-
-            LinearLayout chipsRow = new LinearLayout(this);
-            chipsRow.setOrientation(LinearLayout.HORIZONTAL);
-            Button[] chips = new Button[3];
-            String[] chipLabels = {"Tünel", "Direkt", "Engelli"};
-            for (int ci = 0; ci < 3; ci++) {
-                Button chip = new Button(this);
-                chip.setText(chipLabels[ci]);
-                chip.setAllCaps(false);
-                chip.setTextColor(Color.WHITE);
-                chip.setTextSize(12);
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-                if (ci > 0) clp.leftMargin = dp(6);
-                chip.setLayoutParams(clp);
-                final int chipMode = ci;
-                chip.setOnClickListener(v -> setAppMode(pkg, chipMode, label));
-                chipsRow.addView(chip);
-                chips[ci] = chip;
-            }
-            styleChips(chips, mode);
-            section.addView(chipsRow);
 
             LinearLayout fbRow = row(section, 8);
             TextView fbLabel = text("Trafik durdurulunca izin ver", 12, false, C_TEXT);
@@ -1387,11 +1437,11 @@ public class MainActivity extends Activity {
             });
 
             RowViews rv = new RowViews();
-            rv.modeBtn = modeBtn;
-            rv.chips = chips;
+            rv.icons = iconViews;
             rv.section = section;
             rv.fbSwitch = fbSwitch;
             rowViews.put(pkg, rv);
+            styleAppIcons(rv, pkg);
 
             appsList.addView(block);
         }
@@ -1400,32 +1450,103 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean iconOff(String key, String pkg) {
+        return prefs.getStringSet(key, new HashSet<>()).contains(pkg);
+    }
+
+    /** Simge yanik mi? Ag simgesi ters mantikta (off kumesi), digerleri dogrudan. */
+    private boolean iconOn(String key, String pkg) {
+        if ("app_net_off".equals(key)) return !iconOff(key, pkg);
+        return iconOff(key, pkg);
+    }
+
+    private void setMembership(String key, String pkg, boolean present) {
+        Set<String> set = new HashSet<>(prefs.getStringSet(key, new HashSet<>()));
+        if (present) set.add(pkg); else set.remove(pkg);
+        prefs.edit().putStringSet(key, set).apply();
+    }
+
+    private void applyOffSet(String key, String pkg, boolean off) {
+        Set<String> set = new HashSet<>(prefs.getStringSet(key, new HashSet<>()));
+        if (off) set.add(pkg); else set.remove(pkg);
+        prefs.edit().putStringSet(key, set).apply();
+    }
+
     private int appModeOf(String pkg) {
-        if (prefs.getStringSet("blocked_apps", new HashSet<>()).contains(pkg)) return 2;
-        if (prefs.getStringSet("excluded_apps", new HashSet<>()).contains(pkg)) return 1;
+        if (iconOff("app_net_off", pkg) || iconOff("blocked_apps", pkg)) return 2;
+        if (!iconOn("app_tor_on", pkg) && !iconOn("app_vpn_on", pkg)) return 1;
         return 0;
     }
 
     private void setAppMode(String pkg, int mode, String label) {
         int prevMode = appModeOf(pkg);
-        Set<String> exc = new HashSet<>(prefs.getStringSet("excluded_apps", new HashSet<>()));
-        Set<String> blk = new HashSet<>(prefs.getStringSet("blocked_apps", new HashSet<>()));
-        exc.remove(pkg);
-        blk.remove(pkg);
-        if (mode == 1) exc.add(pkg);
-        if (mode == 2) blk.add(pkg);
-        prefs.edit().putStringSet("excluded_apps", exc).putStringSet("blocked_apps", blk).apply();
+        setMembership("app_net_off", pkg, mode == 2);
+        setMembership("app_tor_on", pkg, mode == 0);
+        setMembership("app_vpn_on", pkg, mode == 0);
         RowViews rv = rowViews.get(pkg);
-        if (rv != null && rv.modeBtn != null) {
-            styleModeButton(rv.modeBtn, mode);
-            styleChips(rv.chips, mode);
-        }
+        if (rv != null) styleAppIcons(rv, pkg);
         addLog(label + ": mod = " + (mode == 1 ? "Direkt" : mode == 2 ? "Engelli" : "Tünel"));
-        // Direkt/Tünel degisimi builder dislamasina baglidir; canli tunel
-        // kurulurken sabitlendiği icin aktif tuneli yenilemek gerekir.
-        // (Engelli modu callback ile canli uygulanir, yenileme gerekmez.)
-        if (prevMode == 1 || mode == 1) {
-            scheduleTunnelRestartForExclusions(label);
+        reloadAppRulesLive();
+        if (prevMode != mode) {
+            scheduleTorRestartIfActive(label);
+            if ("wireguard".equals(activeChannel)) restartWireGuardLive(label);
+        }
+    }
+
+    private void styleAppIcons(RowViews rv, String pkg) {
+        if (rv == null || rv.icons == null) return;
+        for (int i = 0; i < rv.icons.length && i < APP_ICON_KEYS.length; i++) {
+            TextView iv = rv.icons[i];
+            if (iv == null) continue;
+            boolean on = iconOn(APP_ICON_KEYS[i], pkg);
+            iv.setAlpha(on ? 1f : 0.32f);
+            iv.setBackground(on ? roundedBg(C_ACCENT, 10) : null);
+        }
+    }
+
+    private void reloadAppRulesLive() {
+        Intent i = new Intent(this, PerdeVpnService.class);
+        i.setAction("com.prt.perde.RELOAD_APP_RULES");
+        startService(i);
+    }
+
+    private void restartWireGuardLive(String reason) {
+        try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
+        doStartWireGuard();
+        addLog("WireGuard yenilendi (" + reason + ")");
+    }
+
+    /** Simge dokunmasi: durumu tersine cevirir, etkisini canli uygular. */
+    private void toggleAppIcon(String pkg, String label, int idx) {
+        if (idx < 0 || idx >= APP_ICON_KEYS.length) return;
+        String key = APP_ICON_KEYS[idx];
+        boolean nowOn = !iconOn(key, pkg);
+        if ("app_net_off".equals(key)) {
+            setMembership(key, pkg, !nowOn);
+        } else {
+            setMembership(key, pkg, nowOn);
+        }
+        if (idx == 1 && nowOn) setMembership("app_mobile_only", pkg, false);
+        if (idx == 2 && nowOn) setMembership("app_wifi_only", pkg, false);
+        RowViews rv = rowViews.get(pkg);
+        if (rv != null) styleAppIcons(rv, pkg);
+        addLog(label + ": " + APP_ICON_NAMES[idx] + " " + (nowOn ? "açık" : "kapalı"));
+        switch (idx) {
+            case 0:
+            case 1:
+            case 2:
+                reloadAppRulesLive();
+                break;
+            case 3:
+                break;
+            case 4:
+                if ("wireguard".equals(activeChannel)) restartWireGuardLive(label);
+                break;
+            case 5:
+                scheduleTorRestartIfActive(label);
+                break;
+            default:
+                break;
         }
     }
 
@@ -1815,7 +1936,18 @@ public class MainActivity extends Activity {
 
     private void doStartWireGuard() {
         try {
-            WireGuardChannel.start(this, currentProfilePath, "perde_wg");
+            java.util.Set<String> wgExc;
+            if (prefs.getBoolean("icons_migrated_v2", false)) {
+                java.util.Set<String> vpnOn = prefs.getStringSet("app_vpn_on", new HashSet<>());
+                wgExc = new HashSet<>();
+                for (ApplicationInfo ai : lastApps) {
+                    if (!vpnOn.contains(ai.packageName)) wgExc.add(ai.packageName);
+                }
+            } else {
+                wgExc = new HashSet<>(prefs.getStringSet("app_vpn_off", new HashSet<>()));
+                wgExc.addAll(prefs.getStringSet("excluded_apps", new HashSet<>()));
+            }
+            WireGuardChannel.start(this, currentProfilePath, "perde_wg", wgExc);
             activeChannel = "wireguard";
             PerdeVpnService.currentChannelState = "wireguard";
             PerdeVpnService.currentStatusText = getString(R.string.status_connected, "WireGuard");

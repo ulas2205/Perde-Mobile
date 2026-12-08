@@ -8,8 +8,13 @@ import com.wireguard.android.backend.Tunnel;
 import com.wireguard.config.Config;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Collection;
 import java.io.InputStreamReader;
 
 /**
@@ -53,6 +58,12 @@ public final class WireGuardChannel {
 
     /** Profili (.conf) okuyup WireGuard tünelini kur. */
     public static synchronized void start(Context context, String profilePath, String name) throws Exception {
+        start(context, profilePath, name, null);
+    }
+
+    /** excludedApps: tünel dışında bırakılacak paketler (VPN simgesi kapalı olanlar). */
+    public static synchronized void start(Context context, String profilePath, String name,
+                                          Collection<String> excludedApps) throws Exception {
         // Önceki kanalları kapat
         stop(context);
 
@@ -66,8 +77,25 @@ public final class WireGuardChannel {
         }
 
         Config config;
-        try (InputStream in = new FileInputStream(profilePath)) {
-            config = Config.parse(in);
+        if (excludedApps != null && !excludedApps.isEmpty()) {
+            String text = new String(Files.readAllBytes(new File(profilePath).toPath()), StandardCharsets.UTF_8);
+            StringBuilder excl = new StringBuilder();
+            for (String pkg : excludedApps) {
+                if (excl.length() > 0) excl.append(", ");
+                excl.append(pkg);
+            }
+            String lower = text.toLowerCase(java.util.Locale.ROOT);
+            int idx = lower.indexOf("[interface]");
+            if (idx >= 0) {
+                int eol = text.indexOf("\n", idx);
+                int insertAt = eol >= 0 ? eol + 1 : text.length();
+                text = text.substring(0, insertAt) + "ExcludedApplications = " + excl + "\n" + text.substring(insertAt);
+            }
+            config = Config.parse(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)));
+        } else {
+            try (InputStream in = new FileInputStream(profilePath)) {
+                config = Config.parse(in);
+            }
         }
 
         Tunnel.State state = backend.setState(tunnel, Tunnel.State.UP, config);

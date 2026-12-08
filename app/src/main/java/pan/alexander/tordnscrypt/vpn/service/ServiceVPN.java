@@ -67,6 +67,10 @@ public class ServiceVPN extends VpnService {
         return super.protect(fd);
     }
 
+    /** Port 53 paketlerinin yönlendirileceği yerel DNS portu (0=kapalı).
+     *  PerdeVpnService her tünel başlangıcında yazar. */
+    public static volatile int dnsForwardPort = 0;
+
     public native long jni_init(int sdk);
 
     public native void jni_start(long context);
@@ -481,11 +485,29 @@ public class ServiceVPN extends VpnService {
             }
         } catch (Exception ignored) {
         }
-        return new Allowed();
+        Allowed result = new Allowed();
+        try {
+            int fwdPort = dnsForwardPort;
+            if (fwdPort > 0 && packet != null && packet.allowed && packet.dport == 53 && packet.uid >= 0) {
+                String pkg = packageForUidCached(packet.uid);
+                refreshPrefsCache();
+                boolean dnsOn;
+                synchronized (UID_PKG) {
+                    dnsOn = cachedDnsOn == null || pkg == null || cachedDnsOn.contains(pkg);
+                }
+                if (dnsOn && (pkg == null || !pkg.equals(getPackageName()))) {
+                    result.raddr = "127.0.0.1";
+                    result.rport = fwdPort;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return result;
     }
 
     // Tercih onbellegi (her pakette SharedPreferences okumamak icin 5 sn)
     private static java.util.Set<String> cachedBlocked = null;
+    private static java.util.Set<String> cachedDnsOn = null; // null = herkes (migrasyon oncesi)
     private static java.util.Set<String> cachedAllowBlocked = null;
     private static boolean cachedGlobalBlock = false;
     private static long prefsCacheAt = 0;
@@ -513,10 +535,15 @@ public class ServiceVPN extends VpnService {
         }
         try {
             SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
-            java.util.Set<String> bl = p.getStringSet("blocked_apps", new HashSet<>());
+            java.util.Set<String> bl = new HashSet<>(p.getStringSet("blocked_apps", new HashSet<>()));
+            java.util.Set<String> netOff = p.getStringSet("app_net_off", null);
+            if (netOff != null) bl.addAll(netOff);
+            java.util.Set<String> dnsOn = p.getBoolean("icons_migrated_v2", false)
+                    ? p.getStringSet("app_dns_on", new HashSet<>()) : null;
             java.util.Set<String> al = p.getStringSet("allow_when_blocked_apps", new HashSet<>());
             synchronized (UID_PKG) {
-                cachedBlocked = bl != null ? bl : new HashSet<>();
+                cachedBlocked = bl;
+                cachedDnsOn = dnsOn;
                 cachedAllowBlocked = al != null ? al : new HashSet<>();
                 cachedGlobalBlock = p.getBoolean("global_block", false);
             }
