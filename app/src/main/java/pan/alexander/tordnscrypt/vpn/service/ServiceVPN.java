@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.prt.perde.PerdeTrafficWidgetProvider;
 
@@ -42,6 +43,12 @@ public class ServiceVPN extends VpnService {
 
     static {
         System.loadLibrary("invizible");
+    }
+
+    /** Elle olusturulan bu nesneyi gercek servisin baglamina baglar
+     *  (getPackageName/sendBroadcast/getSharedPreferences calissin diye). */
+    public void initWithContext(android.content.Context ctx) {
+        attachBaseContext(ctx);
     }
 
     public native long jni_init(int sdk);
@@ -129,34 +136,52 @@ public class ServiceVPN extends VpnService {
     private static final LinkedHashMap<String, Conn> CONNS = new LinkedHashMap<>();
     private static final HashMap<Integer, String> UID_LABELS = new HashMap<>();
     private static long lastConnBroadcast = 0;
+    private static final AtomicInteger DIAG_LOG = new AtomicInteger();
+    private static final AtomicInteger DIAG_ACCT = new AtomicInteger();
+    private static final AtomicInteger DIAG_DNS = new AtomicInteger();
+    private static final AtomicInteger DIAG_ALLOW = new AtomicInteger();
+
+    private static boolean isIncomingAddr(String daddr) {
+        return daddr != null && (daddr.startsWith("10.") || daddr.contains("fd00:"));
+    }
+
+    private Conn registerConn(int uid, String daddr, int dport, int protocol, String dir, String query, boolean countPacket) {
+        if (daddr == null) return null;
+        String key = uid + "|" + daddr + "|" + dport + "|" + protocol;
+        long now = System.currentTimeMillis();
+        synchronized (CONNS) {
+            Conn c = CONNS.get(key);
+            if (c == null) {
+                c = new Conn();
+                c.uid = uid;
+                c.daddr = daddr;
+                c.dport = dport;
+                c.protocol = protocol;
+                c.dir = dir;
+                c.query = query;
+                CONNS.put(key, c);
+                while (CONNS.size() > 200) {
+                    Iterator<Map.Entry<String, Conn>> it = CONNS.entrySet().iterator();
+                    it.next();
+                    it.remove();
+                }
+            }
+            if (countPacket) c.packets++;
+            c.lastSeen = now;
+            return c;
+        }
+    }
 
     /** Native kodundan çağrılabilir callback (paket kaydı). */
     public void logPacket(Packet packet) {
         if (packet == null) return;
+        if (DIAG_LOG.incrementAndGet() <= 5) {
+            Log.i("PerdeConn", "logPacket uid=" + packet.uid + " " + packet.saddr + ":" + packet.sport
+                    + " -> " + packet.daddr + ":" + packet.dport + " proto=" + packet.protocol + " allowed=" + packet.allowed);
+        }
         try {
-            long now = System.currentTimeMillis();
-            boolean incoming = packet.daddr != null
-                    && (packet.daddr.startsWith("10.") || packet.daddr.contains("fd00:"));
-            String key = packet.uid + "|" + packet.daddr + "|" + packet.dport + "|" + packet.protocol;
-            synchronized (CONNS) {
-                Conn c = CONNS.get(key);
-                if (c == null) {
-                    c = new Conn();
-                    c.uid = packet.uid;
-                    c.daddr = packet.daddr;
-                    c.dport = packet.dport;
-                    c.protocol = packet.protocol;
-                    c.dir = incoming ? "gelen" : "giden";
-                    CONNS.put(key, c);
-                    while (CONNS.size() > 200) {
-                        Iterator<Map.Entry<String, Conn>> it = CONNS.entrySet().iterator();
-                        it.next();
-                        it.remove();
-                    }
-                }
-                c.packets++;
-                c.lastSeen = now;
-            }
+            registerConn(packet.uid, packet.daddr, packet.dport, packet.protocol,
+                    isIncomingAddr(packet.daddr) ? "gelen" : "giden", null, true);
             maybeBroadcastConnections();
         } catch (Exception ignored) {
         }
@@ -165,6 +190,9 @@ public class ServiceVPN extends VpnService {
     /** Native kodundan çağrılabilir callback (DNS çözüm kaydı). */
     public void dnsResolved(ResourceRecord rr) {
         if (rr == null) return;
+        if (DIAG_DNS.incrementAndGet() <= 5) {
+            Log.i("PerdeConn", "dnsResolved " + rr.QName + " -> " + rr.Resource + " rcode=" + rr.Rcode);
+        }
         try {
             long now = System.currentTimeMillis();
             String key = "DNS|" + rr.QName + "|" + rr.Resource;
@@ -196,13 +224,22 @@ public class ServiceVPN extends VpnService {
     /** Native kodundan çağrılabilir callback (kullanım sayacı). */
     public void accountUsage(Usage usage) {
         if (usage == null) return;
-        synchronized (CONNS) {
-            for (Conn c : CONNS.values()) {
-                if (c.uid == usage.Uid && usage.DAddr != null && usage.DAddr.equals(c.daddr) && c.dport == usage.DPort) {
+        if (DIAG_ACCT.incrementAndGet() <= 5) {
+            Log.i("PerdeConn", "accountUsage uid=" + usage.Uid + " " + usage.DAddr + ":" + usage.DPort
+                    + " sent=" + usage.Sent + " recv=" + usage.Received + " proto=" + usage.Protocol);
+        }
+        try {
+            int proto = usage.Protocol;
+            Conn c = registerConn(usage.Uid, usage.DAddr, usage.DPort, proto,
+                    isIncomingAddr(usage.DAddr) ? "gelen" : "giden", null, false);
+            if (c != null) {
+                synchronized (CONNS) {
                     c.sent = usage.Sent;
                     c.received = usage.Received;
                 }
             }
+            maybeBroadcastConnections();
+        } catch (Exception ignored) {
         }
     }
 
@@ -241,20 +278,13 @@ public class ServiceVPN extends VpnService {
     }
 
     private void maybeBroadcastConnections() {
+        Log.i("PerdeConn", "maybeBroadcastConnections cagrildi conn=" + CONNS.size());
         long now = System.currentTimeMillis();
         synchronized (CONNS) {
             if (now - lastConnBroadcast < 2000) return;
             lastConnBroadcast = now;
         }
         try {
-            Set<String> blocked = new HashSet<>();
-            try {
-                SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
-                Set<String> s = p.getStringSet("blocked_apps", new HashSet<>());
-                if (s != null) blocked.addAll(s);
-            } catch (Exception ignored) {
-            }
-
             ArrayList<Conn> snapshot;
             synchronized (CONNS) {
                 snapshot = new ArrayList<>(CONNS.values());
@@ -265,7 +295,6 @@ public class ServiceVPN extends VpnService {
             ArrayList<String> lines = new ArrayList<>();
             for (Conn c : snapshot) {
                 if (lines.size() >= 30) break;
-                String pkg = c.uid >= 0 ? firstPackageForUid(c.uid) : null;
                 String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) ? "⛔ " : "";
                 String time = fmt.format(new Date(c.lastSeen));
                 if ("dns".equals(c.dir)) {
@@ -320,9 +349,18 @@ public class ServiceVPN extends VpnService {
      * üzerinden hedefe normal iletilir (filtre yok).
      */
     public Allowed isAddressAllowed(Packet packet) {
+        if (DIAG_ALLOW.incrementAndGet() <= 5 && packet != null) {
+            Log.i("PerdeConn", "isAddressAllowed uid=" + packet.uid + " " + packet.daddr + ":" + packet.dport + " proto=" + packet.protocol);
+        }
         try {
             if (packet != null && packet.uid >= 0) {
-                packet.allowed = !isTrafficStoppedForUid(packet.uid);
+                boolean stopped = isTrafficStoppedForUid(packet.uid);
+                packet.allowed = !stopped;
+                if (packet.daddr != null) {
+                    registerConn(packet.uid, packet.daddr, packet.dport, packet.protocol,
+                            isIncomingAddr(packet.daddr) ? "gelen" : "giden", null, true);
+                    maybeBroadcastConnections();
+                }
             }
         } catch (Exception ignored) {
         }

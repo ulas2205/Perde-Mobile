@@ -181,6 +181,7 @@ public class PerdeVpnService extends VpnService {
             // Paket dongusu: durdurulan denemeler gunluge dusur (isAddressAllowed karar verir)
             try {
                 nativeVPN = new pan.alexander.tordnscrypt.vpn.service.ServiceVPN();
+                nativeVPN.initWithContext(this);
                 nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
                 nativeVPN.jni_start(nativeContext);
                 nativeVPN.jni_socks5_for_tor("", 0, "", "", false, 0);
@@ -369,6 +370,7 @@ public class PerdeVpnService extends VpnService {
         // ---- 5. Native paket iletimi (libinvizible: tun2socks → Tor SOCKS5) ----
         try {
             nativeVPN = new pan.alexander.tordnscrypt.vpn.service.ServiceVPN();
+            nativeVPN.initWithContext(this);
             nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
             nativeVPN.jni_start(nativeContext);
             nativeVPN.jni_socks5_for_tor(LOOPBACK, TOR_SOCKS_PORT, "", "", false, dnsJniPort);

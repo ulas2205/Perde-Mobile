@@ -500,10 +500,15 @@ public class MainActivity extends Activity {
         setContentView(fixedRoot);
         requestNotificationPermission();
         registerStatusReceiver();
-        if (!prefs.contains("tor_excluded_countries")) {
-            Set<String> def = new HashSet<>();
-            def.add("tr");
-            prefs.edit().putStringSet("tor_excluded_countries", def).apply();
+        if (!prefs.getBoolean("tor_nodes_v2_migrated", false)) {
+            Set<String> cur = prefs.getStringSet("tor_excluded_countries", null);
+            boolean legacy = cur == null || (cur.size() == 1 && cur.contains("tr"));
+            if (legacy) {
+                // Varsayilan: Bes Goz ulkeleri haric tutulur (ABD, Ingiltere, Kanada, Avustralya, Yeni Zelanda)
+                Set<String> fiveEyes = new HashSet<>(java.util.Arrays.asList("us", "gb", "ca", "au", "nz"));
+                prefs.edit().putStringSet("tor_excluded_countries", fiveEyes).apply();
+            }
+            prefs.edit().putBoolean("tor_nodes_v2_migrated", true).apply();
         }
         if (!prefs.contains("tor_exclude_enabled")) {
             prefs.edit().putBoolean("tor_exclude_enabled", true).apply();
