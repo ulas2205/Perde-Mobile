@@ -156,16 +156,13 @@ public class ServiceVPN extends VpnService {
     private static final LinkedHashMap<String, Conn> CONNS = new LinkedHashMap<>();
     private static final HashMap<Integer, String> UID_LABELS = new HashMap<>();
     private static long lastConnBroadcast = 0;
-    private static final AtomicInteger DIAG_LOG = new AtomicInteger();
-    private static final AtomicInteger DIAG_ACCT = new AtomicInteger();
-    private static final AtomicInteger DIAG_DNS = new AtomicInteger();
-    private static final AtomicInteger DIAG_ALLOW = new AtomicInteger();
 
     private static boolean isIncomingAddr(String daddr) {
         return daddr != null && (daddr.startsWith("10.") || daddr.contains("fd00:"));
     }
 
     private Conn registerConn(int uid, String daddr, int dport, int protocol, String dir, String query, boolean countPacket) {
+        if (cachedGhost) return null; // Ghost Mode: kayit yok
         if (daddr == null) return null;
         String key = uid + "|" + daddr + "|" + dport + "|" + protocol;
         long now = System.currentTimeMillis();
@@ -195,10 +192,6 @@ public class ServiceVPN extends VpnService {
     /** Native kodundan çağrılabilir callback (paket kaydı). */
     public void logPacket(Packet packet) {
         if (packet == null) return;
-        if (DIAG_LOG.incrementAndGet() <= 5) {
-            Log.i("PerdeConn", "logPacket uid=" + packet.uid + " " + packet.saddr + ":" + packet.sport
-                    + " -> " + packet.daddr + ":" + packet.dport + " proto=" + packet.protocol + " allowed=" + packet.allowed);
-        }
         try {
             registerConn(packet.uid, packet.daddr, packet.dport, packet.protocol,
                     isIncomingAddr(packet.daddr) ? "gelen" : "giden", null, true);
@@ -226,10 +219,7 @@ public class ServiceVPN extends VpnService {
 
     /** Native kodundan çağrılabilir callback (DNS çözüm kaydı). */
     public void dnsResolved(ResourceRecord rr) {
-        if (rr == null) return;
-        if (DIAG_DNS.incrementAndGet() <= 5) {
-            Log.i("PerdeConn", "dnsResolved " + rr.QName + " -> " + rr.Resource + " rcode=" + rr.Rcode);
-        }
+        if (rr == null || cachedGhost) return; // Ghost Mode: kayit yok
         try {
             long now = System.currentTimeMillis();
             String key = "DNS|" + rr.QName + "|" + rr.Resource;
@@ -286,9 +276,16 @@ public class ServiceVPN extends VpnService {
         }
     }
 
+    /** Ghost Mode acilinca eski tum baglanti kayitlarini siler. */
+    public static void clearConnectionRecords() {
+        synchronized (CONNS) {
+            CONNS.clear();
+        }
+    }
+
     /** DNS engel proxy'sinden: engellenen alan adını kırmızı DNS kaydi olarak ekler. */
     public void registerBlockedDns(String qname) {
-        if (qname == null || qname.isEmpty()) return;
+        if (qname == null || qname.isEmpty() || cachedGhost) return; // Ghost Mode: kayit yok
         String key = "DNS|" + qname + "|0.0.0.0";
         synchronized (CONNS) {
             Conn c = CONNS.get(key);
@@ -314,11 +311,7 @@ public class ServiceVPN extends VpnService {
 
     /** Native kodundan çağrılabilir callback (kullanım sayacı). */
     public void accountUsage(Usage usage) {
-        if (usage == null) return;
-        if (DIAG_ACCT.incrementAndGet() <= 5) {
-            Log.i("PerdeConn", "accountUsage uid=" + usage.Uid + " " + usage.DAddr + ":" + usage.DPort
-                    + " sent=" + usage.Sent + " recv=" + usage.Received + " proto=" + usage.Protocol);
-        }
+        if (usage == null || cachedGhost) return; // Ghost Mode: kayit yok
         try {
             int proto = usage.Protocol;
             Conn c = registerConn(usage.Uid, usage.DAddr, usage.DPort, proto,
@@ -369,6 +362,7 @@ public class ServiceVPN extends VpnService {
     }
 
     private void maybeBroadcastConnections() {
+        if (cachedGhost) return; // Ghost Mode: kayit/yayin yok
         Log.i("PerdeConn", "maybeBroadcastConnections cagrildi conn=" + CONNS.size());
         long now = System.currentTimeMillis();
         synchronized (CONNS) {
@@ -527,9 +521,6 @@ public class ServiceVPN extends VpnService {
     }
 
     public Allowed isAddressAllowed(Packet packet) {
-        if (DIAG_ALLOW.incrementAndGet() <= 5 && packet != null) {
-            Log.i("PerdeConn", "isAddressAllowed uid=" + packet.uid + " " + packet.daddr + ":" + packet.dport + " proto=" + packet.protocol);
-        }
         try {
             if (packet != null && packet.uid >= 0) {
                 boolean stopped = isTrafficStoppedForUid(packet.uid)

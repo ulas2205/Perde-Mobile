@@ -282,7 +282,29 @@ public class MainActivity extends Activity {
         ghostSwitch.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
         ghostSwitch.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean("ghost_mode", checked).apply();
-            addLog("Ghost Mode " + (checked ? "açık: tüm veri VPN → Tor" : "kapalı"));
+            if (checked) {
+                // Ghost: gecmis kayitlar da silinir, yenisi tutulmaz
+                try { pan.alexander.tordnscrypt.vpn.service.ServiceVPN.clearConnectionRecords(); } catch (Exception ignored) { }
+                synchronized (lastConnLines) {
+                    lastConnLines.clear();
+                    lastConnPkgs.clear();
+                    lastConnDests.clear();
+                }
+                renderConnList();
+                logLines.clear();
+                if (logView != null) logView.setText("");
+                prefs.edit().putString("widget_lines", "").putString("widget_down", "").putString("widget_up", "")
+                        .putString("widget_exit_ip", "").putString("widget_exit_country", "")
+                        .putString("widget_exit_city", "").putString("widget_exit_cc", "").apply();
+                try { PerdeTrafficWidgetProvider.updateAll(this); } catch (Exception ignored) { }
+                try { PerdeStatusWidgetProvider.updateAll(this); } catch (Exception ignored) { }
+                try {
+                    Intent ci = new Intent(this, PerdeVpnService.class);
+                    ci.setAction("com.prt.perde.GHOST_CLEAN");
+                    startService(ci);
+                } catch (Exception ignored) { }
+            }
+            addLog("Ghost Mode " + (checked ? "açık: tüm veri VPN → Tor, kayıtlar silindi" : "kapalı"));
             if (checked) {
                 if (prefs.getString("wg_profile_path", null) == null) {
                     addLog("Uyari: Ghost icin WireGuard profili secili degil; Tor direkt gidecek");
@@ -295,6 +317,46 @@ public class MainActivity extends Activity {
         ghostRow.addView(ghostSwitch);
         TextView ghostNote = text("İstisnasız tüm veri önce WireGuard, sonra Tor", 11, false, C_DIM);
         genelCard.addView(ghostNote);
+        // Ghost otomatik yeniden baslatma suresi (Graphene tarzi fuzuli sure)
+        LinearLayout grRow = row(genelCard, 12);
+        TextView grLabel = text("Otomatik yeniden başlatma", 12, false, C_TEXT);
+        grLabel.setLayoutParams(weightParams(grLabel));
+        grRow.addView(grLabel);
+        Spinner grSpinner = new Spinner(this);
+        grSpinner.setBackground(roundedBg(C_STOP, 8));
+        String[] grLabels = {"Kapalı", "1 saat", "12 saat", "24 saat", "48 saat"};
+        int[] grValues = {0, 1, 12, 24, 48};
+        ArrayAdapter<String> grAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, grLabels) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(C_TEXT); tv.setTextSize(13); return tv;
+            }
+            @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(C_TEXT); tv.setBackgroundColor(C_CARD); tv.setTextSize(13); return tv;
+            }
+        };
+        grAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        grSpinner.setAdapter(grAdapter);
+        int curGr = prefs.getInt("ghost_reboot_hours", 24);
+        for (int gi = 0; gi < grValues.length; gi++) {
+            if (grValues[gi] == curGr) grSpinner.setSelection(gi);
+        }
+        grSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                int prev = prefs.getInt("ghost_reboot_hours", 24);
+                int nv = grValues[position];
+                if (nv != prev) {
+                    prefs.edit().putInt("ghost_reboot_hours", nv).apply();
+                    addLog("Otomatik yeniden başlatma: " + grLabels[position]);
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        grSpinner.setLayoutParams(new LinearLayout.LayoutParams(dp(150), dp(40)));
+        grRow.addView(grSpinner);
+        TextView grNote = text("Süre dolunca cihaz yeniden başlar (root ile); kilit açılınca sayaç sıfırlanır", 11, false, C_DIM);
+        genelCard.addView(grNote);
         Button vpnSettingsBtn = accentButton("Android VPN ayarları");
         vpnSettingsBtn.setLayoutParams(topMargin(vpnSettingsBtn.getLayoutParams(), 8));
         vpnSettingsBtn.setOnClickListener(v -> openVpnSettings());
@@ -675,24 +737,77 @@ public class MainActivity extends Activity {
         }
         addLog("Perde hazır");
         maybeStartMonitor();
-        if (!prefs.getBoolean("ghost_setup_asked", false)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Ghost Mode ile mi başlayalım?")
-                    .setMessage("Ghost Mode: tüm veri önce WireGuard (VPN), sonra Tor üzerinden gider — istisnasız. "
-                            + "Daha yavaş olabilir ama iz takibi en zor hâldir. "
-                            + "Sonradan Genel kartındaki anahtardan değiştirilebilir. "
-                            + "Not: WireGuard profili seçili olmalıdır.")
-                    .setPositiveButton("Ghost ile başlat", (d, w) -> {
-                        prefs.edit().putBoolean("ghost_mode", true).putBoolean("ghost_setup_asked", true).apply();
-                        addLog("Ghost Mode ilk kurulumda açıldı");
-                        startTorChannel();
-                    })
-                    .setNegativeButton("Normal başlat", (d, w) -> {
-                        prefs.edit().putBoolean("ghost_mode", false).putBoolean("ghost_setup_asked", true).apply();
-                        addLog("Ghost Mode ilk kurulumda kapalı seçildi");
-                    })
-                    .show();
+        // Kurulum adimlari: once root izni, sonra Ghost secimi
+        if (!prefs.getBoolean("root_granted", false) && !prefs.getBoolean("root_setup_asked", false)) {
+            checkRootAsync(() -> {
+                if (prefs.getBoolean("root_granted", false)) {
+                    addLog("Root hazır");
+                    if (!prefs.getBoolean("ghost_setup_asked", false)) showGhostSetupDialog();
+                } else {
+                    showRootSetupDialog();
+                }
+            });
+        } else {
+            checkRootAsync(null);
+            if (!prefs.getBoolean("ghost_setup_asked", false)) showGhostSetupDialog();
         }
+    }
+
+    /** su ile root denetimi; sonuc prefs'e yazilir, onDone UI thread'de cagrilir. */
+    private void checkRootAsync(Runnable onDone) {
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                Process pr = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+                String out = new String(pr.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                boolean done = pr.waitFor(25, java.util.concurrent.TimeUnit.SECONDS);
+                ok = done && out.contains("uid=0");
+            } catch (Exception ignored) {
+            }
+            prefs.edit().putBoolean("root_granted", ok).apply();
+            if (onDone != null) runOnUiThread(onDone);
+        }, "PerdeRootCheck").start();
+    }
+
+    private void showRootSetupDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Root izni gerekli")
+                .setMessage("Uygulama kuralları (ağ/WiFi/mobil engelleri) ve Ghost sistem temizliği için Magisk root izni ister. "
+                        + "\u0027İzin ver\u0027 düğmesine basınca Magisk ekranı gelecek — orada onaylayın. "
+                        + "Vermezseniz uygulama yine çalışır; sadece root isteyen kurallar etkisiz kalır.")
+                .setPositiveButton("İzin ver", (d, w) -> {
+                    prefs.edit().putBoolean("root_setup_asked", true).apply();
+                    addLog("Root izni isteniyor (Magisk'te onaylayın)…");
+                    checkRootAsync(() -> {
+                        boolean ok = prefs.getBoolean("root_granted", false);
+                        addLog(ok ? "Root hazır" : "Root alınamadı");
+                        if (!prefs.getBoolean("ghost_setup_asked", false)) showGhostSetupDialog();
+                    });
+                })
+                .setNegativeButton("Şimdilik geç", (d, w) -> {
+                    prefs.edit().putBoolean("root_setup_asked", true).apply();
+                    if (!prefs.getBoolean("ghost_setup_asked", false)) showGhostSetupDialog();
+                })
+                .show();
+    }
+
+    private void showGhostSetupDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Ghost Mode ile mi başlayalım?")
+                .setMessage("Ghost Mode: tüm veri önce WireGuard (VPN), sonra Tor üzerinden gider — istisnasız. "
+                        + "Daha yavaş olabilir ama iz takibi en zor hâldir. "
+                        + "Sonradan Genel kartındaki anahtardan değiştirilebilir. "
+                        + "Not: WireGuard profili seçili olmalıdır.")
+                .setPositiveButton("Ghost ile başlat", (d, w) -> {
+                    prefs.edit().putBoolean("ghost_mode", true).putBoolean("ghost_setup_asked", true).apply();
+                    addLog("Ghost Mode ilk kurulumda açıldı");
+                    startTorChannel();
+                })
+                .setNegativeButton("Normal başlat", (d, w) -> {
+                    prefs.edit().putBoolean("ghost_mode", false).putBoolean("ghost_setup_asked", true).apply();
+                    addLog("Ghost Mode ilk kurulumda kapalı seçildi");
+                })
+                .show();
     }
 
     /** Kanal kapalıyken Bağlantılar dolsun diye izleme tünelini başlatır. */
@@ -870,6 +985,8 @@ public class MainActivity extends Activity {
     }
 
     private void addLog(String msg) {
+        // Ghost Mode: olay gunlugu de tutulmaz (anahtar degisim satirlari haric)
+        if (prefs.getBoolean("ghost_mode", false) && !msg.startsWith("Ghost Mode")) return;
         logLines.add(timeFmt.format(new Date()) + "  " + msg);
         while (logLines.size() > 10) logLines.remove(0);
         if (logView != null) logView.setText(String.join("\n", logLines));

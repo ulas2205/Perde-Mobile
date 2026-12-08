@@ -97,6 +97,67 @@ public class PerdeVpnService extends VpnService {
         super.onCreate();
         pan.alexander.tordnscrypt.vpn.service.ServiceVPN.realVpnService = this;
         createNotificationChannel();
+        try {
+            SharedPreferences pp = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            if (!pp.contains("last_unlock_time")) {
+                pp.edit().putLong("last_unlock_time", System.currentTimeMillis()).apply();
+            }
+            android.content.IntentFilter uf = new android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                    try {
+                        getSharedPreferences("perde_prefs", MODE_PRIVATE).edit()
+                                .putLong("last_unlock_time", System.currentTimeMillis()).apply();
+                    } catch (Exception ignored) { }
+                }
+            }, uf);
+        } catch (Exception ignored) {
+        }
+        new Thread(this::ghostWatchLoop, "PerdeGhostWatch").start();
+    }
+
+    /** Ghost otomatik yeniden baslatma bekcisi: kilit acilmasi gecerse tetikler. */
+    private void ghostWatchLoop() {
+        while (true) {
+            try {
+                Thread.sleep(60000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            try {
+                SharedPreferences pp = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+                if (!pp.getBoolean("ghost_mode", false)) continue;
+                int hours = pp.getInt("ghost_reboot_hours", 24);
+                if (hours <= 0) continue;
+                long last = pp.getLong("last_unlock_time", System.currentTimeMillis());
+                if (System.currentTimeMillis() - last > hours * 3600000L) {
+                    ghostRebootNow();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void ghostRebootNow() {
+        try {
+            getSharedPreferences("perde_prefs", MODE_PRIVATE).edit()
+                    .putLong("last_unlock_time", System.currentTimeMillis()).apply();
+        } catch (Exception ignored) {
+        }
+        Log.i(TAG, "Ghost: hareketsizlik suresi doldu, yeniden baslatma tetikleniyor");
+        try { runSu("logcat -c"); } catch (Exception ignored) { }
+        boolean rebooted = false;
+        try { rebooted = runSu("reboot"); } catch (Exception ignored) { }
+        if (!rebooted) {
+            try { rebooted = runSu("setprop sys.powerctl reboot"); } catch (Exception ignored) { }
+        }
+        boolean ok = rebooted;
+        if (!ok) {
+            // Rootsuz dusus: tuneli durdur, kayitlari sil, sureci kapat
+            try { pan.alexander.tordnscrypt.vpn.service.ServiceVPN.clearConnectionRecords(); } catch (Exception ignored) { }
+            try { stopping = true; stopTor(); closeTunnel(); } catch (Exception ignored) { }
+            try { android.os.Process.killProcess(android.os.Process.myPid()); } catch (Exception ignored) { }
+        }
     }
 
     @Override
@@ -115,6 +176,11 @@ public class PerdeVpnService extends VpnService {
         } else if ("com.prt.perde.BLOCK_ALL".equals(action)) {
             // Tum trafigi durdur: paket iletimi olmayan kara delik tunel
             startBlackholeTunnel();
+        } else if ("com.prt.perde.GHOST_CLEAN".equals(action)) {
+            new Thread(() -> {
+                try { runSu("logcat -c"); } catch (Exception ignored) { }
+                if (tunnel == null && !connected) stopSelf(startId);
+            }, "PerdeGhostClean").start();
         } else if ("com.prt.perde.RELOAD_APP_RULES".equals(action)) {
             final android.content.Intent ruleIntent = intent;
             new Thread(() -> {
@@ -389,6 +455,7 @@ public class PerdeVpnService extends VpnService {
 
         boolean ghost = getSharedPreferences("perde_prefs", MODE_PRIVATE).getBoolean("ghost_mode", false);
         if (ghost) {
+            try { runSu("logcat -c"); } catch (Exception ignored) { }
             // Tor'un tum baglantilari WG SOCKS uzerinden (Tor-over-VPN)
             try {
                 boolean wgEarlyOk = startUserspaceWg();
@@ -447,8 +514,9 @@ public class PerdeVpnService extends VpnService {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(torProcess.getInputStream()))) {
                 String line;
+                boolean ghostOff = getSharedPreferences("perde_prefs", MODE_PRIVATE).getBoolean("ghost_mode", false);
                 while ((line = reader.readLine()) != null) {
-                    Log.i("Tor", line);
+                    if (!ghostOff) Log.i("Tor", line);
                 }
             } catch (Exception ignored) {
             }
@@ -1182,6 +1250,11 @@ public class PerdeVpnService extends VpnService {
 
     /** Çıkış IP/ülke/şehir bilgisini arka planda çekip widget'a yazar. */
     public static void refreshExitGeo(android.content.Context ctx, String expectedChannel) {
+        try {
+            if (ctx.getSharedPreferences("perde_prefs", android.content.Context.MODE_PRIVATE)
+                    .getBoolean("ghost_mode", false)) return; // Ghost: konum sorgusu yok
+        } catch (Exception ignored) {
+        }
         if (geoFetchRunning) return;
         geoFetchRunning = true;
         final android.content.Context appCtx = ctx.getApplicationContext();
