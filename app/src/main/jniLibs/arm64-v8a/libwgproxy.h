@@ -24,6 +24,8 @@ typedef struct { const char *p; ptrdiff_t n; } _GoString_;
 #include <stdlib.h>
 #include <string.h>
 #include <jni.h>
+#include <android/log.h>
+static void perde_log(const char* line) { __android_log_write(4, "PerdeWG", line); }
 static const char* perde_get_chars(JNIEnv* env, jstring s) { return (*env)->GetStringUTFChars(env, s, NULL); }
 static void perde_release_chars(JNIEnv* env, jstring s, const char* p) { (*env)->ReleaseStringUTFChars(env, s, p); }
 static jstring perde_new_string(JNIEnv* env, const char* s) { return (*env)->NewStringUTF(env, s); }

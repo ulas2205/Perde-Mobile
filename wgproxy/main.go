@@ -10,6 +10,8 @@ package main
 #include <stdlib.h>
 #include <string.h>
 #include <jni.h>
+#include <android/log.h>
+static void perde_log(const char* line) { __android_log_write(4, "PerdeWG", line); }
 static const char* perde_get_chars(JNIEnv* env, jstring s) { return (*env)->GetStringUTFChars(env, s, NULL); }
 static void perde_release_chars(JNIEnv* env, jstring s, const char* p) { (*env)->ReleaseStringUTFChars(env, s, p); }
 static jstring perde_new_string(JNIEnv* env, const char* s) { return (*env)->NewStringUTF(env, s); }
@@ -17,11 +19,13 @@ static jstring perde_new_string(JNIEnv* env, const char* s) { return (*env)->New
 import "C"
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +82,7 @@ func Java_com_prt_perde_WgNative_nativeStart(env *C.JNIEnv, _ C.jclass, ipcConfi
 	if port <= 0 {
 		port = 9051
 	}
+	setupAndroidLog()
 	var addrs []netip.Addr
 	for _, a := range strings.Split(locals, ",") {
 		a = strings.TrimSpace(a)
@@ -191,6 +196,29 @@ func Java_com_prt_perde_WgNative_nativeStats(env *C.JNIEnv, _ C.jclass) C.jstrin
 	return goToJstring(env, strings.Join(out, " "))
 }
 
+var logSetupOnce sync.Once
+
+func setupAndroidLog() {
+	logSetupOnce.Do(func() {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return
+		}
+		os.Stdout = w
+		os.Stderr = w
+		go func() {
+			sc := bufio.NewScanner(r)
+			sc.Buffer(make([]byte, 65536), 65536)
+			for sc.Scan() {
+				line := sc.Text()
+				cs := C.CString(line)
+				C.perde_log(cs)
+				C.free(unsafe.Pointer(cs))
+			}
+		}()
+	})
+}
+
 func main() {}
 
 // --- SOCKS5 ---
@@ -210,13 +238,9 @@ func readFull(r io.Reader, buf []byte) error {
 	return err
 }
 
-func parseAddr(r io.Reader) (string, int, error) {
-	var atyp [1]byte
-	if err := readFull(r, atyp[:]); err != nil {
-		return "", 0, err
-	}
+func parseAddr(r io.Reader, atyp byte) (string, int, error) {
 	var host string
-	switch atyp[0] {
+	switch atyp {
 	case 1:
 		var b [4]byte
 		if err := readFull(r, b[:]); err != nil {
@@ -303,7 +327,7 @@ func handleSocks(c net.Conn, tnet *netstack.Net, uc *net.UDPConn) {
 		return
 	}
 	cmd := head[1]
-	host, port, err := parseAddr(c)
+	host, port, err := parseAddr(c, head[3])
 	if err != nil {
 		writeReply(c, 7, netip.MustParseAddr("127.0.0.1"), 0)
 		return
@@ -316,6 +340,7 @@ func handleSocks(c net.Conn, tnet *netstack.Net, uc *net.UDPConn) {
 	ap := netip.AddrPortFrom(ip, uint16(port))
 	switch cmd {
 	case 1: // CONNECT
+		fmt.Printf("SOCKS CONNECT %s\n", ap.String())
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		up, err := tnet.DialContextTCPAddrPort(ctx, ap)
 		cancel()

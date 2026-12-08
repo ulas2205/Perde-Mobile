@@ -49,6 +49,16 @@ public class ServiceVPN extends VpnService {
      *  (getPackageName/sendBroadcast/getSharedPreferences calissin diye). */
     public void initWithContext(android.content.Context ctx) {
         attachBaseContext(ctx);
+        try {
+            android.content.SharedPreferences gp = ctx.getSharedPreferences("perde_prefs", android.content.Context.MODE_PRIVATE);
+            cachedGhost = gp.getBoolean("ghost_mode", false);
+            if (cachedGhost) {
+                gp.edit().putString("widget_lines", "").putString("widget_down", "").putString("widget_up", "")
+                        .putString("widget_exit_ip", "").putString("widget_exit_country", "")
+                        .putString("widget_exit_city", "").putString("widget_exit_cc", "").apply();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     /** Sisteme bağlı gerçek VpnService (PerdeVpnService.onCreate yazar).
@@ -70,6 +80,9 @@ public class ServiceVPN extends VpnService {
     /** Port 53 paketlerinin yönlendirileceği yerel DNS portu (0=kapalı).
      *  PerdeVpnService her tünel başlangıcında yazar. */
     public static volatile int dnsForwardPort = 0;
+    /** Hangi çıkışlar yapılandırıldı (PerdeVpnService yazar). */
+    public static volatile boolean torSocksConfigured = false;
+    public static volatile boolean proxySocksConfigured = false;
 
     public native long jni_init(int sdk);
 
@@ -483,17 +496,20 @@ public class ServiceVPN extends VpnService {
     }
 
     /** Native geri-çağrısı: bu akış Tor çıkışına mı gidiyor? */
+
     public boolean isRedirectToTor(int uid, String destAddress, int destPort) {
         try {
             if (destAddress == null || isLanAddress(destAddress)) return false;
             refreshPrefsCache();
+            if (!torSocksConfigured) return false;
             if (cachedGhost) {
                 String pkg = packageForUidCached(uid);
                 return pkg == null || !pkg.equals(getPackageName());
             }
             java.util.Set<String> on;
             synchronized (UID_PKG) { on = cachedTorOn; }
-            return packageInOnSet(uid, on);
+            boolean r = packageInOnSet(uid, on);
+            return r;
         } catch (Exception e) {
             return false;
         }
@@ -507,9 +523,11 @@ public class ServiceVPN extends VpnService {
             java.util.Set<String> torOn;
             java.util.Set<String> vpnOn;
             synchronized (UID_PKG) { torOn = cachedTorOn; vpnOn = cachedVpnOn; }
-            if (cachedGhost) return false; // Ghost: her sey Tor'a (WG onun altinda)
+            if (!proxySocksConfigured) return false;
+            if (cachedGhost && torSocksConfigured) return false; // Ghost: her sey Tor'a (WG onun altinda)
             if (packageInOnSet(uid, torOn)) return false; // Tor oncelikli
-            return packageInOnSet(uid, vpnOn);
+            boolean rp = packageInOnSet(uid, vpnOn);
+            return rp;
         } catch (Exception e) {
             return false;
         }

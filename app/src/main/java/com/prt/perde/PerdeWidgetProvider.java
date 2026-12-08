@@ -112,11 +112,7 @@ public class PerdeWidgetProvider extends AppWidgetProvider {
             SharedPreferences prefs = context.getSharedPreferences("perde_prefs", Context.MODE_PRIVATE);
             String ch = channelOf(context);
             if (!"none".equals(ch)) {
-                // Kapat: WireGuard + servisi durdur
-                try {
-                    WireGuardChannel.stop(context);
-                } catch (Exception ignored) {
-                }
+                // Kapat: servisi durdur
                 Intent stop = new Intent(context, PerdeVpnService.class);
                 stop.setAction("com.prt.perde.STOP_ALL");
                 context.startService(stop);
@@ -132,27 +128,9 @@ public class PerdeWidgetProvider extends AppWidgetProvider {
                 if ("wireguard".equals(last)) {
                     String path = prefs.getString("wg_profile_path", null);
                     if (path != null && new File(path).exists()) {
-                        new Thread(() -> {
-                            try {
-                                java.util.Set<String> wgExc;
-                                if (prefs.getBoolean("icons_migrated_v2", false)) {
-                                    wgExc = new java.util.HashSet<>();
-                                    java.util.Set<String> vpnOn = prefs.getStringSet("app_vpn_on", new java.util.HashSet<>());
-                                    android.content.pm.PackageManager pm = context.getPackageManager();
-                                    for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
-                                        if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue;
-                                        if (ai.packageName.equals(context.getPackageName())) continue;
-                                        if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
-                                        if (!vpnOn.contains(ai.packageName)) wgExc.add(ai.packageName);
-                                    }
-                                } else {
-                                    wgExc = new java.util.HashSet<>(prefs.getStringSet("app_vpn_off", new java.util.HashSet<>()));
-                                    wgExc.addAll(prefs.getStringSet("excluded_apps", new java.util.HashSet<>()));
-                                }
-                                WireGuardChannel.start(context, path, "perde_wg", wgExc);
-                            } catch (Exception ignored) {
-                            }
-                        }).start();
+                        Intent wgIntent = new Intent(context, PerdeVpnService.class);
+                        wgIntent.setAction("com.prt.perde.START_WG");
+                        context.startService(wgIntent);
                     } else {
                         Intent open = new Intent(context, MainActivity.class);
                         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

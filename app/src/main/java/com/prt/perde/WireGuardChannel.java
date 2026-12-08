@@ -98,7 +98,16 @@ public final class WireGuardChannel {
             }
         }
 
-        Tunnel.State state = backend.setState(tunnel, Tunnel.State.UP, config);
+        Tunnel.State state;
+        try {
+            state = backend.setState(tunnel, Tunnel.State.UP, config);
+        } catch (Exception e) {
+            // Onceki VPN henuz kapanmamis olabilir; bir kez daha dene
+            Log.w(TAG, "setState ilk deneme basarisiz, tekrar deneniyor: " + e);
+            try { backend.setState(tunnel, Tunnel.State.DOWN, null); } catch (Exception ignored) { }
+            Thread.sleep(1500);
+            state = backend.setState(tunnel, Tunnel.State.UP, config);
+        }
         Log.i(TAG, "WireGuard tüneli kuruldu: " + state);
     }
 

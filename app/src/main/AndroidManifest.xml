@@ -40,6 +40,10 @@
                 android:name="android.support.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
         </service>
+        <service
+            android:name=".WgProxyService"
+            android:exported="false"
+            android:process=":wgproxy" />
         <receiver
             android:name=".PerdeWidgetProvider"
             android:exported="true"

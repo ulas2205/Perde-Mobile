@@ -145,6 +145,9 @@ public class MainActivity extends Activity {
                     setStatus(status, "Tüm bağlantılar engelli");
                     addLog(status);
                     refreshToggles();
+                } else if (status.contains("WireGuard")) {
+                    activeChannel = "wireguard";
+                    setStatus(status, dns != null && !dns.isEmpty() ? "DNS: " + dns : "");
                 } else if (status.contains("Tor")) {
                     activeChannel = "tor";
                     setStatus(status, "Çıkış: Tor (SOCKS 127.0.0.1:9050)");
@@ -1036,7 +1039,6 @@ public class MainActivity extends Activity {
                     setStatus(getString(R.string.status_stopped), "Profil hazır: " + chosen.getName());
                     addLog("Profil seçildi: " + chosen.getName());
                     if ("wireguard".equals(activeChannel)) {
-                        try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
                         doStartWireGuard();
                         addLog("WireGuard yeni profille yeniden başlatıldı");
                     }
@@ -1669,7 +1671,6 @@ public class MainActivity extends Activity {
     }
 
     private void restartWireGuardLive(String reason) {
-        try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
         doStartWireGuard();
         addLog("WireGuard yenilendi (" + reason + ")");
     }
@@ -1698,6 +1699,7 @@ public class MainActivity extends Activity {
             case 3:
                 break;
             case 4:
+                reloadAppRulesLive();
                 if ("wireguard".equals(activeChannel)) restartWireGuardLive(label);
                 break;
             case 5:
@@ -1795,7 +1797,6 @@ public class MainActivity extends Activity {
         setStatus(getString(R.string.status_stopped), "Profil hazır: " + label);
         addLog("Profil hazır: " + label);
         if ("wireguard".equals(activeChannel)) {
-            try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
             doStartWireGuard();
             addLog("WireGuard yeni profille yeniden başlatıldı");
         }
@@ -2069,7 +2070,7 @@ public class MainActivity extends Activity {
     }
 
     private void onWireGuardToggle() {
-        if ("wireguard".equals(activeChannel) || "plain".equals(activeChannel)) {
+        if ("wireguard".equals(activeChannel)) {
             stopVpn();
         } else if (currentProfilePath != null) {
             startWireGuard();
@@ -2080,32 +2081,23 @@ public class MainActivity extends Activity {
 
     private void startWireGuard() {
         if (gbSwitch != null && gbSwitch.isChecked()) gbSwitch.setChecked(false);
-        // Tek VPN: önceki kanalları kapat
+        // Tek VPN: önceki kanalları kapat; eski tünelin kapanmasını bekle
+        // (yoksa GoBackend setState zaman aşımına uğruyor)
         stopPerdeService();
-
-        Intent prepare = VpnService.prepare(this);
-        if (prepare != null) {
-            pendingChannel = "wireguard";
-            startActivityForResult(prepare, VPN_REQUEST_CODE);
-        } else {
-            doStartWireGuard();
-        }
+        mainHandler.postDelayed(() -> {
+            Intent prepare = VpnService.prepare(this);
+            if (prepare != null) {
+                pendingChannel = "wireguard";
+                startActivityForResult(prepare, VPN_REQUEST_CODE);
+            } else {
+                doStartWireGuard();
+            }
+        }, 2500);
     }
 
     private void doStartWireGuard() {
+        // WireGuard kanalı: tek tünel PerdeVpnService'te, çıkış userspace WG'de
         try {
-            java.util.Set<String> wgExc;
-            if (prefs.getBoolean("icons_migrated_v2", false)) {
-                java.util.Set<String> vpnOn = prefs.getStringSet("app_vpn_on", new HashSet<>());
-                wgExc = new HashSet<>();
-                for (ApplicationInfo ai : lastApps) {
-                    if (!vpnOn.contains(ai.packageName)) wgExc.add(ai.packageName);
-                }
-            } else {
-                wgExc = new HashSet<>(prefs.getStringSet("app_vpn_off", new HashSet<>()));
-                wgExc.addAll(prefs.getStringSet("excluded_apps", new HashSet<>()));
-            }
-            WireGuardChannel.start(this, currentProfilePath, "perde_wg", wgExc);
             activeChannel = "wireguard";
             PerdeVpnService.currentChannelState = "wireguard";
             PerdeVpnService.currentStatusText = getString(R.string.status_connected, "WireGuard");
@@ -2118,12 +2110,16 @@ public class MainActivity extends Activity {
             PerdeWidgetProvider.updateAll(this);
             PerdeStatusWidgetProvider.updateAll(this);
             PerdeVpnService.refreshExitGeo(this, "wireguard");
-            String pname = new File(currentProfilePath).getName();
+            Intent i = new Intent(this, PerdeVpnService.class);
+            i.setAction("com.prt.perde.START_WG");
+            startService(i);
+            String pname = currentProfilePath != null ? new File(currentProfilePath).getName() : "";
             setStatus(getString(R.string.status_connected, "WireGuard"), "Profil: " + pname);
             addLog("WireGuard bağlandı: " + pname);
             refreshToggles();
         } catch (Exception e) {
             e.printStackTrace();
+            addLog("WireGuard başlatılamadı: " + e.getMessage());
             activeChannel = "none";
             setStatus(getString(R.string.status_stopped), "");
             addLog("WireGuard bağlanamadı");
@@ -2186,7 +2182,14 @@ public class MainActivity extends Activity {
     }
 
     private void stopPerdeService() {
-        stopService(new Intent(this, PerdeVpnService.class));
+        // stopService bagli VPN servisini oldurmez; STOP_ALL tuneli kapatip durdurur
+        try {
+            Intent i = new Intent(this, PerdeVpnService.class);
+            i.setAction("com.prt.perde.STOP_ALL");
+            startService(i);
+        } catch (Exception ignored) {
+            try { stopService(new Intent(this, PerdeVpnService.class)); } catch (Exception ignored2) { }
+        }
     }
 
     @Override

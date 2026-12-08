@@ -75,6 +75,9 @@ public class PerdeVpnService extends VpnService {
     private final List<Integer> appliedBlockedUids = new ArrayList<>();
     private final List<Integer> appliedWifiUids = new ArrayList<>();
     private final List<Integer> appliedMobileUids = new ArrayList<>();
+    private final List<Integer> appliedMarkUids = new ArrayList<>();
+    private volatile boolean kernelWgActive = false;
+    private volatile boolean kernelOwnedByChannel = false;
 
     // Bildirim kanalı oluştur (SDK 26+)
     @SuppressLint("UnspecifiedNotificationEnabled")
@@ -168,6 +171,7 @@ public class PerdeVpnService extends VpnService {
             new Thread(() -> {
                 stopping = true;
                 try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
+                try { stopKernelWg(); } catch (Exception ignored) { }
                 stopTor();
                 closeTunnel();
                 stopSelf();
@@ -185,6 +189,7 @@ public class PerdeVpnService extends VpnService {
             final android.content.Intent ruleIntent = intent;
             new Thread(() -> {
                 try { applyBlockedApps(); } catch (Exception ignored) { }
+                try { if (kernelWgActive) applyKernelRouting(); } catch (Exception ignored) { }
                 if (tunnel == null && !connected) stopSelf(startId);
             }, "PerdeAppRules").start();
         } else if ("com.prt.perde.RELOAD_BLOCKLIST".equals(action)) {
@@ -203,6 +208,8 @@ public class PerdeVpnService extends VpnService {
                     }
                 } catch (Exception ignored) { }
             }, "PerdeReloadBlock").start();
+        } else if ("com.prt.perde.START_WG".equals(action)) {
+            new Thread(this::startWgTunnel, "PerdeWgTunnel").start();
         } else if ("com.prt.perde.START_MONITOR".equals(action)) {
             new Thread(this::startMonitorTunnel, "PerdeMonitor").start();
         } else if ("com.prt.perde.START_TOR".equals(action)) {
@@ -292,6 +299,8 @@ public class PerdeVpnService extends VpnService {
 
     /** Tüm trafiği durdur: iletimi olmayan kara delik tünel (istisnalar: Direkt modundakiler). */
     private void startBlackholeTunnel() {
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.torSocksConfigured = false;
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.proxySocksConfigured = false;
         pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = 0;
         stopTor();
         closeTunnel();
@@ -346,10 +355,117 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
+    /** WireGuard kanalı: tek tünel bizde; vpn_on akışlar userspace WG SOCKS'una gider. */
+    private void startWgTunnel() {
+        stopTor();
+        closeTunnel();
+        stopping = false;
+        connected = false;
+        if (startKernelWg()) {
+            kernelOwnedByChannel = true;
+            applyKernelRouting();
+            connected = true;
+            applyBlockedApps();
+            Log.i(TAG, "WireGuard kanali: kernel WG aktif");
+            sendTunnelStatusBroadcast("Bağlı (WireGuard)", "Kernel WG");
+            return;
+        }
+        Log.w(TAG, "Kernel WG baslatilamadi, userspace yedege dusuluyor");
+        boolean wgOk = startUserspaceWg();
+        if (!wgOk) {
+            if (wgProxy == null) wgProxy = new WgProxyServer();
+            wgProxy.start();
+            Log.w(TAG, "WireGuard baslatilamadi, direkt proxy ile devam");
+        }
+        boolean dnsOk = false;
+        try { dnsOk = startDnsCrypt(false); } catch (Exception ignored) { }
+        int dnsPort = 0;
+        if (dnsOk) {
+            dnsPort = startDnsBlockProxy() ? BLOCK_PROXY_PORT : DNSCRYPT_PORT;
+        }
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = dnsPort;
+
+        Builder builder = new Builder();
+        builder.setSession(getString(R.string.app_name) + " WireGuard");
+        builder.setMtu(1500);
+        builder.addAddress("10.1.10.1", 32);
+        builder.addRoute("0.0.0.0", 0);
+        builder.addDnsServer("1.1.1.1");
+        applyKillSwitch(builder);
+        applyOptionalIpv6(builder);
+        try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
+        // vpn_on olmayanlar tunelde degil (direkt)
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            if (prefs.getBoolean("icons_migrated_v2", false)) {
+                java.util.Set<String> on = prefs.getStringSet("app_vpn_on", new HashSet<>());
+                android.content.pm.PackageManager pm = getPackageManager();
+                java.util.Set<String> excl = new HashSet<>();
+                for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                    if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                    if (ai.packageName.equals(getPackageName())) continue;
+                    if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+                    if (!on.contains(ai.packageName)) excl.add(ai.packageName);
+                }
+                applyExcludedApps(builder, excl);
+            } else {
+                applyExcludedApps(builder, offUnion("app_vpn_off", "excluded_apps"));
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            tunnel = builder.establish();
+        } catch (Exception e) {
+            Log.e(TAG, "WG tüneli kurulamadı", e);
+            tunnel = null;
+        }
+        if (tunnel == null) {
+            sendTunnelStatusBroadcast("Bağlı değil", "VPN kurulamadı");
+            return;
+        }
+        connected = true;
+        applyBlockedApps();
+        try {
+            nativeVPN = new pan.alexander.tordnscrypt.vpn.service.ServiceVPN();
+            nativeVPN.initWithContext(this);
+            nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
+            nativeVPN.jni_start(nativeContext);
+            pan.alexander.tordnscrypt.vpn.service.ServiceVPN.torSocksConfigured = false;
+            nativeVPN.jni_socks5_for_proxy(LOOPBACK, WgProxyServer.PORT, "", "");
+            pan.alexander.tordnscrypt.vpn.service.ServiceVPN.proxySocksConfigured = true;
+            final int tunFd = tunnel.getFd();
+            final long ctx = nativeContext;
+            final pan.alexander.tordnscrypt.vpn.service.ServiceVPN vpn = nativeVPN;
+            final boolean fDnsOk = dnsOk;
+            nativeLoopRunning = true;
+            packetThread = new Thread(() -> {
+                try {
+                    Log.i(TAG, "WG jni_run başladı, tun=" + tunFd);
+                    vpn.jni_run(ctx, tunFd, fDnsOk, 0, false, true, true);
+                } catch (Throwable t) {
+                    Log.e(TAG, "WG jni_run hatası", t);
+                } finally {
+                    nativeLoopRunning = false;
+                }
+            });
+            packetThread.setDaemon(true);
+            packetThread.start();
+        } catch (Throwable t) {
+            Log.e(TAG, "WG native baslatilamadi", t);
+            stopTor();
+            closeTunnel();
+            sendTunnelStatusBroadcast("Bağlı değil", t.getMessage());
+            return;
+        }
+        sendTunnelStatusBroadcast("Bağlı (WireGuard)", dnsOk ? "DNSCrypt:5354" : "1.1.1.1");
+    }
+
     /** İzleme tüneli: kanal (Tor/WG) kapalıyken de Bağlantılar dolsun diye
      *  trafiği SOCKS'siz direkt iletir; kayıtlar ServiceVPN callback'lerinden gelir.
      *  Engelli uygulamalar/global durdurma yine callback kararıyla uygulanır. */
     private void startMonitorTunnel() {
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.torSocksConfigured = false;
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.proxySocksConfigured = false;
         stopTor();
         closeTunnel();
         stopping = false;
@@ -367,7 +483,10 @@ public class PerdeVpnService extends VpnService {
         builder.addDnsServer("1.1.1.1");
         applyKillSwitch(builder);
         applyOptionalIpv6(builder);
-        // Izleme: tum uygulamalar yakalanir (kayit amacli); dislama yok.
+        // Izleme: tum uygulamalar yakalanir; kernel WG yonlendirmelileri haric
+        if (kernelWgActive) {
+            applyExcludedApps(builder, kernelRoutedApps());
+        }
         // Kendi soketlerimiz (native direkt iletim) tunelden disari cikmali;
         // yoksa tünele geri donup kisir dongu olur. Diger uygulamalar yakalanir.
         try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
@@ -455,6 +574,15 @@ public class PerdeVpnService extends VpnService {
 
         boolean ghost = getSharedPreferences("perde_prefs", MODE_PRIVATE).getBoolean("ghost_mode", false);
         if (ghost) {
+            // Kernel WG ile userspace WG ayni kimligi kullanir; cakismayi onle
+            try { if (kernelWgActive) stopKernelWg(); } catch (Exception ignored) { }
+            try { pan.alexander.tordnscrypt.vpn.service.ServiceVPN.clearConnectionRecords(); } catch (Exception ignored) { }
+            try {
+                getSharedPreferences("perde_prefs", MODE_PRIVATE).edit()
+                        .putString("widget_lines", "").putString("widget_down", "").putString("widget_up", "")
+                        .putString("widget_exit_ip", "").putString("widget_exit_country", "")
+                        .putString("widget_exit_city", "").putString("widget_exit_cc", "").apply();
+            } catch (Exception ignored) { }
             try { runSu("logcat -c"); } catch (Exception ignored) { }
             // Tor'un tum baglantilari WG SOCKS uzerinden (Tor-over-VPN)
             try {
@@ -536,6 +664,14 @@ public class PerdeVpnService extends VpnService {
         // DNSCrypt: Tor SOCKS hazir; sifreli DNS + engel listeleri (varsa)
         boolean dnsCryptOk = startDnsCrypt(true);
         int dnsJniPort = dnsCryptOk ? (startDnsBlockProxy() ? BLOCK_PROXY_PORT : DNSCRYPT_PORT) : TOR_DNS_PORT;
+        if (!ghost) {
+            try {
+                if (!vpnOnApps().isEmpty() && startKernelWg()) {
+                    applyKernelRouting();
+                    Log.i(TAG, "Kernel WG aktif (cift cikis Hazir)");
+                }
+            } catch (Throwable ignored) { }
+        }
         pan.alexander.tordnscrypt.vpn.service.ServiceVPN.dnsForwardPort = dnsJniPort;
 
         // ---- 4. VPN tüneli ----
@@ -584,6 +720,7 @@ public class PerdeVpnService extends VpnService {
             nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
             nativeVPN.jni_start(nativeContext);
             nativeVPN.jni_socks5_for_tor(LOOPBACK, TOR_SOCKS_PORT, "", "", false, dnsJniPort);
+            pan.alexander.tordnscrypt.vpn.service.ServiceVPN.torSocksConfigured = true;
             // Proxy = WireGuard cikisi: once userspace WG (Go), olmazsa direkt dialer
             try {
                 boolean wgOk = startUserspaceWg();
@@ -595,6 +732,7 @@ public class PerdeVpnService extends VpnService {
                     Log.i(TAG, "Proxy cikisi: userspace WireGuard (Go)");
                 }
                 nativeVPN.jni_socks5_for_proxy(LOOPBACK, WgProxyServer.PORT, "", "");
+                pan.alexander.tordnscrypt.vpn.service.ServiceVPN.proxySocksConfigured = true;
             } catch (Throwable ignored) {
             }
 
@@ -661,9 +799,16 @@ public class PerdeVpnService extends VpnService {
     private void stopTor() {
         stopping = true;
         try { if (wgProxy != null) wgProxy.stop(); } catch (Exception ignored) { }
-        try { if (WgNative.isAvailable()) WgNative.nativeStop(); } catch (Throwable ignored) { }
+        try {
+            Intent wgi = new Intent(this, WgProxyService.class);
+            wgi.setAction(WgProxyService.ACTION_STOP_WG);
+            startService(wgi);
+        } catch (Throwable ignored) { }
         stopDnsCrypt();
         clearBlockedApps();
+        if (kernelWgActive && !kernelOwnedByChannel) {
+            try { stopKernelWg(); } catch (Exception ignored) { }
+        }
         // Native döngüyü durdur
         if (nativeVPN != null && nativeContext != -1) {
             try {
@@ -813,10 +958,188 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
-    /** Secili WireGuard profiliyle userspace WG baslatir; basariliysa true. */
+    /** vpn_on uygulamaları (migrasyon öncesi: tor_off/excluded olmayanlar). */
+    private java.util.Set<String> vpnOnApps() {
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            if (prefs.getBoolean("icons_migrated_v2", false)) {
+                return new HashSet<>(prefs.getStringSet("app_vpn_on", new HashSet<>()));
+            }
+        } catch (Exception ignored) {
+        }
+        java.util.Set<String> off = offUnion("app_vpn_off", "excluded_apps");
+        java.util.Set<String> out = new HashSet<>();
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                if ((ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                if (ai.packageName.equals(getPackageName())) continue;
+                if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+                if (!off.contains(ai.packageName)) out.add(ai.packageName);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Kernel WG'ye işaretlenecekler: vpn_on eksi tor_on. */
+    private java.util.Set<String> kernelRoutedApps() {
+        java.util.Set<String> routed = vpnOnApps();
+        try {
+            SharedPreferences prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            if (prefs.getBoolean("icons_migrated_v2", false)) {
+                routed.removeAll(prefs.getStringSet("app_tor_on", new HashSet<>()));
+            } else {
+                routed.removeAll(offUnion("app_tor_off", "excluded_apps"));
+            }
+        } catch (Exception ignored) {
+        }
+        return routed;
+    }
+
+    private File ensureWgHelper() {
+        try {
+            File out = new File(getFilesDir(), "wghelper");
+            if (!out.exists() || out.length() == 0 || !out.canExecute()) {
+                try { out.delete(); } catch (Exception ignored) { }
+                try (java.io.InputStream in = getAssets().open("wghelper");
+                     java.io.OutputStream os = new java.io.FileOutputStream(out)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (n > 0) os.write(buf, 0, n);
+                    }
+                }
+            }
+            try { android.system.Os.chmod(out.getAbsolutePath(), 0755); } catch (Exception e) { Log.w(TAG, "wghelper chmod: " + e); }
+            if (!out.canExecute()) {
+                Log.e(TAG, "wghelper calistirilabilir degil: " + out.getAbsolutePath());
+                return null;
+            }
+            return out;
+        } catch (Exception e) {
+            Log.e(TAG, "wghelper hazirlanamadi", e);
+            return null;
+        }
+    }
+
+    /** Kernel WireGuard cihazını root ile kurar. Başarılıysa true. */
+    private boolean startKernelWg() {
+        if (kernelWgActive) return true;
+        try {
+            String profilePath = getSharedPreferences("perde_prefs", MODE_PRIVATE)
+                    .getString("wg_profile_path", null);
+            if (profilePath == null || !new File(profilePath).exists()) return false;
+            File helper = ensureWgHelper();
+            if (helper == null) return false;
+            com.wireguard.config.Config cfg;
+            try (java.io.InputStream in = new FileInputStream(profilePath)) {
+                cfg = com.wireguard.config.Config.parse(in);
+            }
+            StringBuilder cmd = new StringBuilder();
+            cmd.append(helper.getAbsolutePath());
+            cmd.append(" -iface perdewg");
+            cmd.append(" -privatekey ").append(cfg.getInterface().getKeyPair().getPrivateKey().toBase64());
+            com.wireguard.config.Peer peer = cfg.getPeers().isEmpty() ? null : cfg.getPeers().get(0);
+            if (peer == null) return false;
+            cmd.append(" -peerpub ").append(peer.getPublicKey().toBase64());
+            if (peer.getPreSharedKey().isPresent()) {
+                cmd.append(" -preshared ").append(peer.getPreSharedKey().get().toBase64());
+            }
+            if (!peer.getEndpoint().isPresent()) return false;
+            com.wireguard.config.InetEndpoint ep = peer.getEndpoint().get();
+            String epHost = ep.getHost();
+            try { epHost = java.net.InetAddress.getByName(epHost).getHostAddress(); } catch (Exception ignored) { }
+            cmd.append(" -endpoint ").append(epHost).append(":").append(ep.getPort());
+            StringBuilder allowed = new StringBuilder();
+            for (com.wireguard.config.InetNetwork ai : peer.getAllowedIps()) {
+                if (allowed.length() > 0) allowed.append(",");
+                allowed.append(ai.toString());
+            }
+            if (allowed.length() == 0) allowed.append("0.0.0.0/0,::/0");
+            cmd.append(" -allowed ").append(allowed);
+            int ka = peer.getPersistentKeepalive().orElse(25);
+            cmd.append(" -keepalive ").append(ka);
+            StringBuilder addrs = new StringBuilder();
+            for (com.wireguard.config.InetNetwork a : cfg.getInterface().getAddresses()) {
+                if (addrs.length() > 0) addrs.append(",");
+                addrs.append(a.toString());
+            }
+            cmd.append(" -address ").append(addrs);
+            boolean ok;
+            String helperOut = "";
+            try {
+                Process pr = new ProcessBuilder("su", "-c", cmd.toString()).redirectErrorStream(true).start();
+                helperOut = new String(pr.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                boolean done = pr.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
+                ok = done && pr.exitValue() == 0;
+            } catch (Exception e) {
+                ok = false;
+                helperOut = String.valueOf(e);
+            }
+            Log.i(TAG, "kernel WG wghelper sonucu: " + ok + " cikti=" + helperOut.trim());
+            if (ok) kernelWgActive = true;
+            return ok;
+        } catch (Throwable e) {
+            Log.e(TAG, "kernel WG baslatilamadi", e);
+            return false;
+        }
+    }
+
+    /** vpn_on (tor haric) uygulamalarini fwmark ile kernel WG'ye yonlendirir. */
+    private void applyKernelRouting() {
+        if (!kernelWgActive) return;
+        final List<Integer> uids = uidsFor(kernelRoutedApps());
+        new Thread(() -> {
+            StringBuilder cmd = new StringBuilder();
+            synchronized (appliedMarkUids) {
+                for (int uid : appliedMarkUids) {
+                    cmd.append("iptables -t mangle -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j MARK --set-xmark 0x1000; ");
+                    cmd.append("ip6tables -t mangle -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j MARK --set-xmark 0x1000; ");
+                }
+            }
+            cmd.append("ip route add default dev perdewg table 100 2>/dev/null; ");
+            cmd.append("ip rule add fwmark 0x1000 table 100 2>/dev/null; ");
+            for (int uid : uids) {
+                cmd.append("iptables -t mangle -I OUTPUT -m owner --uid-owner ").append(uid).append(" -j MARK --set-xmark 0x1000; ");
+                cmd.append("ip6tables -t mangle -I OUTPUT -m owner --uid-owner ").append(uid).append(" -j MARK --set-xmark 0x1000; ");
+            }
+            if (runSu(cmd.toString())) {
+                synchronized (appliedMarkUids) {
+                    appliedMarkUids.clear();
+                    appliedMarkUids.addAll(uids);
+                }
+                Log.i(TAG, "kernel WG isaretleme: " + uids.size() + " uygulama");
+            }
+        }, "PerdeKernelRoute").start();
+    }
+
+    private void stopKernelWg() {
+        if (!kernelWgActive) return;
+        kernelWgActive = false;
+        kernelOwnedByChannel = false;
+        final List<Integer> old;
+        synchronized (appliedMarkUids) {
+            old = new ArrayList<>(appliedMarkUids);
+            appliedMarkUids.clear();
+        }
+        new Thread(() -> {
+            StringBuilder cmd = new StringBuilder();
+            for (int uid : old) {
+                cmd.append("iptables -t mangle -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j MARK --set-xmark 0x1000; ");
+                cmd.append("ip6tables -t mangle -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j MARK --set-xmark 0x1000; ");
+            }
+            cmd.append("ip rule del fwmark 0x1000 table 100 2>/dev/null; ");
+            cmd.append("ip route flush table 100 2>/dev/null; ");
+            cmd.append("ip link del perdewg 2>/dev/null; true");
+            runSu(cmd.toString());
+            Log.i(TAG, "kernel WG durduruldu");
+        }, "PerdeKernelStop").start();
+    }
+
+    /** Secili WireGuard profiliyle userspace WG baslatir (ayrı süreçte); basariliysa true. */
     private boolean startUserspaceWg() {
         try {
-            if (!WgNative.isAvailable()) return false;
             String profilePath = getSharedPreferences("perde_prefs", MODE_PRIVATE)
                     .getString("wg_profile_path", null);
             if (profilePath == null || !new File(profilePath).exists()) return false;
@@ -830,15 +1153,24 @@ public class PerdeVpnService extends VpnService {
                 if (locals.length() > 0) locals.append(",");
                 locals.append(a.getAddress().getHostAddress());
             }
-            int rc = WgNative.nativeStart(ipc, locals.toString(), WgProxyServer.PORT);
-            Log.i(TAG, "userspace WG nativeStart rc=" + rc + " stats=" + WgNative.nativeStats());
-            if (rc == 0) {
-                new Thread(() -> {
-                    try { Thread.sleep(15000); } catch (Exception ignored) { }
-                    try { Log.i(TAG, "userspace WG +15sn stats=" + WgNative.nativeStats()); } catch (Throwable ignored) { }
-                }, "PerdeWgStats").start();
+            Intent i = new Intent(this, WgProxyService.class);
+            i.setAction(WgProxyService.ACTION_START_WG);
+            i.putExtra("ipc", ipc);
+            i.putExtra("locals", locals.toString());
+            i.putExtra("port", WgProxyServer.PORT);
+            startService(i);
+            long deadline = System.currentTimeMillis() + 8000;
+            while (System.currentTimeMillis() < deadline) {
+                try (java.net.Socket s = new java.net.Socket()) {
+                    s.connect(new java.net.InetSocketAddress(LOOPBACK, WgProxyServer.PORT), 500);
+                    Log.i(TAG, "userspace WG socks hazir (ayri surec)");
+                    return true;
+                } catch (Exception ignored) {
+                    Thread.sleep(250);
+                }
             }
-            return rc == 0;
+            Log.e(TAG, "userspace WG socks zaman asimi");
+            return false;
         } catch (Throwable e) {
             Log.e(TAG, "userspace WG baslatilamadi", e);
             return false;
@@ -1306,6 +1638,7 @@ public class PerdeVpnService extends VpnService {
             String ch;
             if (status.contains("durduruldu")) ch = "blockall";
             else if (status.startsWith("Bağlı değil")) ch = "none";
+            else if (status.contains("WireGuard")) ch = "wireguard";
             else if (status.contains("Tor")) ch = "tor";
             else if (status.startsWith("Bağlı")) ch = "plain";
             else ch = "none";
