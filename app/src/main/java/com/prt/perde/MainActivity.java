@@ -114,7 +114,7 @@ public class MainActivity extends Activity {
     }
 
     // Uygulama simgeleri: ag / wifi / mobil / dnscrypt / vpn / tor (yanik = izinli/etkin)
-    private static final String[] APP_ICONS = {"\uD83C\uDF10", "\uD83D\uDCF6", "\uD83D\uDCF1", "\uD83D\uDD12", "\uD83D\uDEE1\uFE0F", "\uD83E\uDDC5"};
+    private static final String[] APP_ICONS = {"🌐", "🛜", "📱", "🔒", "🛡️", "🧅"};
     private static final String[] APP_ICON_KEYS = {"app_net_off", "app_wifi_only", "app_mobile_only", "app_dns_on", "app_vpn_on", "app_tor_on"};
     private static final String[] APP_ICON_NAMES = {"Ağ", "WiFi", "Mobil veri", "DNSCrypt", "VPN", "Tor"};
 
@@ -456,7 +456,7 @@ public class MainActivity extends Activity {
         // ---- Uygulamalar sayfasi ----
         pageApps.addView(sectionLabel("Uygulamalar"));
         LinearLayout appsCard = card(pageApps);
-        TextView appsNote = text("Simgeler: \uD83C\uDF10 ag (yesil=acik) \u00B7 \uD83D\uDCF6 yalnizca WiFi \u00B7 \uD83D\uDCF1 yalnizca mobil \u00B7 \uD83D\uDD12 DNSCrypt \u00B7 \uD83D\uDEE1\uFE0F VPN \u00B7 \uD83E\uDDC5 Tor. Sonuk simge = o yol kapali.", 12, false, C_DIM);
+        TextView appsNote = text("🌐 Ağ: sönükse engelli · 🛜 WiFi: yanık=yalnızca WiFi · 📱 Mobil: yanık=yalnızca mobil veri · 🔒 DNS: yanık=engel korumalı DNS · 🛡️ VPN: yanık=WireGuard\u0027dan geçer · 🧅 Tor: yanık=Tor\u0027dan geçer. Örn: yalnız 🧅 yanan uygulama, Tor kapalıyken direkt çıkar.", 12, false, C_DIM);
         appsCard.addView(appsNote);
         appsList = new LinearLayout(this);
         appsList.setOrientation(LinearLayout.VERTICAL);
