@@ -87,8 +87,16 @@ public class MainActivity extends Activity {
     private TextView subStatusView;
     private TextView profileView;
     private TextView logView;
+    private TextView connView;
     private final HashMap<String, TextView> nodeValueViews = new HashMap<>();
     private List<ApplicationInfo> lastApps = new ArrayList<>();
+    private ScrollView contentScrollView;
+    private LinearLayout pageChannels;
+    private LinearLayout pageApps;
+    private LinearLayout pageLog;
+    private Button navChannelsBtn;
+    private Button navAppsBtn;
+    private Button navLogBtn;
     private Switch gbSwitch = null;
 
     private static class RowViews {
@@ -136,6 +144,22 @@ public class MainActivity extends Activity {
                 }
                 addLog(status);
                 refreshToggles();
+            } else if ("com.prt.perde.CONNECTIONS".equals(action)) {
+                java.util.ArrayList<String> lines = intent.getStringArrayListExtra("lines");
+                if (lines != null && connView != null) {
+                    android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+                    for (int li = 0; li < lines.size(); li++) {
+                        String line = lines.get(li);
+                        int startIdx = sb.length();
+                        sb.append(line);
+                        if (line.startsWith("⛔")) {
+                            sb.setSpan(new android.text.style.ForegroundColorSpan(C_RED),
+                                    startIdx, sb.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        }
+                        if (li < lines.size() - 1) sb.append("\n");
+                    }
+                    connView.setText(sb);
+                }
             } else if ("com.prt.perde.TUNNEL_CONNECTED".equals(action)) {
                 String dns = intent.getStringExtra("dns");
                 if (!"wireguard".equals(activeChannel)) activeChannel = "plain";
@@ -156,31 +180,68 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("perde_prefs", MODE_PRIVATE);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(C_BG);
+        // Sabit ust bolum: baslik + durum bari
+        LinearLayout fixedRoot = new LinearLayout(this);
+        fixedRoot.setOrientation(LinearLayout.VERTICAL);
+        fixedRoot.setBackgroundColor(C_BG);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(12), dp(14), dp(12), dp(20));
-        scroll.addView(root);
+        LinearLayout headerBox = new LinearLayout(this);
+        headerBox.setOrientation(LinearLayout.VERTICAL);
+        headerBox.setPadding(dp(16), dp(16), dp(16), 0);
+        fixedRoot.addView(headerBox);
 
-        // ---- Başlık (masaüstündeki gibi) ----
         TextView title = text(getString(R.string.app_name), 21, true, C_TEXT);
-        root.addView(title);
+        headerBox.addView(title);
         TextView subtitle = text("Linux Perde'nin mobil sürümü", 12, false, C_DIM);
-        root.addView(subtitle);
+        headerBox.addView(subtitle);
         subtitle.setLayoutParams(topMargin(subtitle.getLayoutParams(), 2));
 
-        // ---- Durum kartı ----
-        LinearLayout statusCard = card(root);
+        LinearLayout statusBar = new LinearLayout(this);
+        statusBar.setOrientation(LinearLayout.VERTICAL);
+        statusBar.setBackground(roundedBg(C_CARD, 10));
+        int sbPad = dp(12);
+        statusBar.setPadding(sbPad, dp(10), sbPad, dp(10));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbLp.setMargins(dp(12), dp(10), dp(12), 0);
+        statusBar.setLayoutParams(sbLp);
+        fixedRoot.addView(statusBar);
         statusView = text(getString(R.string.status_stopped), 15, true, C_TEXT);
-        statusCard.addView(statusView);
-        subStatusView = text("", 12, false, C_DIM);
-        statusCard.addView(subStatusView);
+        statusBar.addView(statusView);
+        subStatusView = text("", 13, false, C_DIM);
+        statusBar.addView(subStatusView);
 
+        // Kaydirilabilir sayfalar
+        contentScrollView = new ScrollView(this);
+        contentScrollView.setFillViewport(true);
+        contentScrollView.setBackgroundColor(C_BG);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        contentScrollView.setLayoutParams(scrollLp);
+        fixedRoot.addView(contentScrollView);
+
+        LinearLayout pagesRoot = new LinearLayout(this);
+        pagesRoot.setOrientation(LinearLayout.VERTICAL);
+        pagesRoot.setPadding(dp(12), dp(4), dp(12), dp(16));
+        contentScrollView.addView(pagesRoot);
+
+        pageChannels = new LinearLayout(this);
+        pageChannels.setOrientation(LinearLayout.VERTICAL);
+        pagesRoot.addView(pageChannels);
+        pageApps = new LinearLayout(this);
+        pageApps.setOrientation(LinearLayout.VERTICAL);
+        pageApps.setVisibility(View.GONE);
+        pagesRoot.addView(pageApps);
+        pageLog = new LinearLayout(this);
+        pageLog.setOrientation(LinearLayout.VERTICAL);
+        pageLog.setVisibility(View.GONE);
+        pagesRoot.addView(pageLog);
+
+        // ---- Genel karti (Kanallar sayfasi) ----
+        LinearLayout genelCard = card(pageChannels);
+        genelCard.addView(text("Genel", 14, true, C_TEXT));
         // Kill switch satırı (masaüstündeki gibi; kalıcı tercih, etki Faz 5)
-        LinearLayout ksRow = row(statusCard, 8);
+        LinearLayout ksRow = row(genelCard, 8);
         TextView ksLabel = text("Kill switch", 12, false, C_TEXT);
         ksLabel.setLayoutParams(weightParams(ksLabel));
         ksRow.addView(ksLabel);
@@ -193,14 +254,14 @@ public class MainActivity extends Activity {
         });
         ksRow.addView(ksSwitch);
         TextView ksNote = text("VPN düşünce bağlantıyı keser (Faz 5)", 11, false, C_DIM);
-        statusCard.addView(ksNote);
+        genelCard.addView(ksNote);
         Button vpnSettingsBtn = accentButton("Android VPN ayarları");
         vpnSettingsBtn.setLayoutParams(topMargin(vpnSettingsBtn.getLayoutParams(), 8));
         vpnSettingsBtn.setOnClickListener(v -> openVpnSettings());
-        statusCard.addView(vpnSettingsBtn);
+        genelCard.addView(vpnSettingsBtn);
 
         // IPv6 anahtari (masaustundeki gibi; varsayilan kapali)
-        LinearLayout v6Row = row(statusCard, 12);
+        LinearLayout v6Row = row(genelCard, 12);
         TextView v6Label = text("IPv6", 13, false, C_TEXT);
         v6Label.setLayoutParams(weightParams(v6Label));
         v6Row.addView(v6Label);
@@ -214,7 +275,7 @@ public class MainActivity extends Activity {
         v6Row.addView(v6Switch);
 
         // Tum trafigi durdur ana anahtari (kara delik tunel)
-        LinearLayout gbRow = row(statusCard, 12);
+        LinearLayout gbRow = row(genelCard, 12);
         TextView gbLabel = text("Tüm trafiği durdur", 13, false, C_TEXT);
         gbLabel.setLayoutParams(weightParams(gbLabel));
         gbRow.addView(gbLabel);
@@ -242,83 +303,11 @@ public class MainActivity extends Activity {
         });
         gbRow.addView(gbSwitch);
 
-        // ---- Kanallar ----
-        root.addView(sectionLabel("Kanallar"));
-
-        // WireGuard kartı
-        LinearLayout wgCard = card(root);
-        LinearLayout wgRow = row(wgCard, 0);
-        LinearLayout wgTexts = vertical(wgRow);
-        wgTexts.addView(text("WireGuard", 14, true, C_TEXT));
-        wgTexts.addView(text("Resmi WireGuard tüneli", 12, false, C_DIM));
-        wgToggleBtn = toggleButton();
-        wgToggleBtn.setOnClickListener(v -> onWireGuardToggle());
-        wgRow.addView(wgToggleBtn);
-        profileView = text("Profil yok", 12, false, C_DIM);
-        wgCard.addView(withTopMargin(profileView, 8));
-        profileView.setOnClickListener(v -> showProfileDialog());
-        LinearLayout profileBtnRow = row(wgCard, 8);
-        Button selectProfileBtn = accentButton("Profil seç…");
-        selectProfileBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(40), 1f));
-        selectProfileBtn.setOnClickListener(v -> showProfileDialog());
-        profileBtnRow.addView(selectProfileBtn);
-        Button importBtn = accentButton("Profil ekle…");
-        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
-        impLp.leftMargin = dp(8);
-        importBtn.setLayoutParams(impLp);
-        importBtn.setOnClickListener(v -> showImportChoices());
-        profileBtnRow.addView(importBtn);
-
-        // Tor kartı
-        LinearLayout torCard = card(root);
-        LinearLayout torRow = row(torCard, 0);
-        LinearLayout torTexts = vertical(torRow);
-        torTexts.addView(text("Tor", 14, true, C_TEXT));
-        torTexts.addView(text("Tor ağı üzerinden (TCP; UDP uygulamaları çalışmayabilir)", 12, false, C_DIM));
-        torToggleBtn = toggleButton();
-        torToggleBtn.setOnClickListener(v -> onTorToggle());
-        torRow.addView(torToggleBtn);
-        TextView nodesTitle = text("Düğümler", 13, true, C_ACCENT);
-        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ntLp.topMargin = dp(12);
-        nodesTitle.setLayoutParams(ntLp);
-        torCard.addView(nodesTitle);
-        addNodeRow(torCard, "Hariç Çıkış Düğümleri",
-                "Çıkış düğümü olarak kullanılmayacak ülke kodları",
-                "tor_exclude_exit_enabled", "tor_exclude_exit_countries", false);
-        addNodeRow(torCard, "Çıkış Düğümleri",
-                "Çıkış düğümü olarak kullanılacak ülke kodları",
-                "tor_exit_enabled", "tor_exit_countries", false);
-        addNodeRow(torCard, "Hariç Düğümler",
-                "Devre oluştururken kaçınılacak ülke kodları",
-                "tor_exclude_enabled", "tor_excluded_countries", true);
-        addNodeRow(torCard, "Giriş Düğümleri",
-                "İlk atlama için kullanılacak düğümlerin ülke kodları",
-                "tor_entry_enabled", "tor_entry_countries", false);
-        // Strict Nodes satiri
-        LinearLayout strictRow = row(torCard, 10);
-        LinearLayout strictTexts = vertical(strictRow);
-        strictTexts.addView(text("Strict Nodes", 13, true, C_TEXT));
-        strictTexts.addView(text("Yalnızca yukarıdaki seçimlere uyulur; bağlantı zorlaşabilir.", 11, false, C_DIM));
-        Switch strictSwitch = new Switch(this);
-        strictSwitch.setChecked(prefs.getBoolean("tor_strict", false));
-        strictSwitch.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
-        strictSwitch.setOnCheckedChangeListener((b, checked) -> {
-            prefs.edit().putBoolean("tor_strict", checked).apply();
-            addLog("Strict Nodes " + (checked ? "açık" : "kapalı"));
-        });
-        strictRow.addView(strictSwitch);
-
-        // I2P kartı (Faz 4)
-        LinearLayout i2pCard = card(root);
-        i2pCard.addView(text("I2P", 14, true, C_DIM));
-        i2pCard.addView(text("Yakında — Faz 4", 12, false, C_DIM));
-
+        // ---- DNS karti ----
         // DNS kartı (Faz 3)
-        LinearLayout dnsCard = card(root);
+        LinearLayout dnsCard = card(pageChannels);
         dnsCard.addView(text("DNS (DNSCrypt)", 14, true, C_TEXT));
-        dnsCard.addView(text("Yerel DNSCrypt yakında — Faz 3. Şu an profil DNS'i kullanılır.", 12, false, C_DIM));
+        dnsCard.addView(text("Tor kanalında şifreli DNS (DNSCrypt) + engel listesi.", 12, false, C_DIM));
         Spinner blocklistSpinner = new Spinner(this);
         blocklistSpinner.setBackground(roundedBg(C_STOP, 8));
         String[] blLabels = {"Kapalı", "Reklam", "Reklam + Haber", "Reklam + Kumar", "Reklam + Yetişkin"};
@@ -358,13 +347,108 @@ public class MainActivity extends Activity {
         blocklistSpinner.setLayoutParams(blLp);
         dnsCard.addView(blocklistSpinner);
 
-        // ---- Uygulamalar ----
-        root.addView(sectionLabel("Uygulamalar"));
-        LinearLayout appsCard = card(root);
+        pageChannels.addView(sectionLabel("Kanallar"));
+        // WireGuard kartı
+        LinearLayout wgCard = card(pageChannels);
+        LinearLayout wgRow = row(wgCard, 0);
+        LinearLayout wgTexts = vertical(wgRow);
+        wgTexts.addView(text("WireGuard", 14, true, C_TEXT));
+        wgTexts.addView(text("Resmi WireGuard tüneli", 12, false, C_DIM));
+        wgToggleBtn = toggleButton();
+        wgToggleBtn.setOnClickListener(v -> onWireGuardToggle());
+        wgRow.addView(wgToggleBtn);
+        profileView = text("Profil yok", 12, false, C_DIM);
+        wgCard.addView(withTopMargin(profileView, 8));
+        profileView.setOnClickListener(v -> showProfileDialog());
+        LinearLayout profileBtnRow = row(wgCard, 8);
+        Button selectProfileBtn = accentButton("Profil seç…");
+        selectProfileBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(40), 1f));
+        selectProfileBtn.setOnClickListener(v -> showProfileDialog());
+        profileBtnRow.addView(selectProfileBtn);
+        Button importBtn = accentButton("Profil ekle…");
+        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        impLp.leftMargin = dp(8);
+        importBtn.setLayoutParams(impLp);
+        importBtn.setOnClickListener(v -> showImportChoices());
+        profileBtnRow.addView(importBtn);
+        // Tor kartı
+        LinearLayout torCard = card(pageChannels);
+        LinearLayout torRow = row(torCard, 0);
+        LinearLayout torTexts = vertical(torRow);
+        torTexts.addView(text("Tor", 14, true, C_TEXT));
+        torTexts.addView(text("Tor ağı üzerinden (TCP; UDP uygulamaları çalışmayabilir)", 12, false, C_DIM));
+        torToggleBtn = toggleButton();
+        torToggleBtn.setOnClickListener(v -> onTorToggle());
+        torRow.addView(torToggleBtn);
+        TextView nodesTitle = text("Düğümler  +", 13, true, C_ACCENT);
+        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ntLp.topMargin = dp(12);
+        nodesTitle.setLayoutParams(ntLp);
+        torCard.addView(nodesTitle);
+        LinearLayout nodesBox = new LinearLayout(this);
+        nodesBox.setOrientation(LinearLayout.VERTICAL);
+        nodesBox.setVisibility(View.GONE);
+        torCard.addView(nodesBox);
+        nodesTitle.setOnClickListener(v -> {
+            boolean show = nodesBox.getVisibility() != View.VISIBLE;
+            nodesBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            nodesTitle.setText(show ? "Düğümler  −" : "Düğümler  +");
+        });
+        addNodeRow(nodesBox, "Hariç Çıkış Düğümleri",
+                "Çıkış düğümü olarak kullanılmayacak ülke kodları",
+                "tor_exclude_exit_enabled", "tor_exclude_exit_countries", false);
+        addNodeRow(nodesBox, "Çıkış Düğümleri",
+                "Çıkış düğümü olarak kullanılacak ülke kodları",
+                "tor_exit_enabled", "tor_exit_countries", false);
+        addNodeRow(nodesBox, "Hariç Düğümler",
+                "Devre oluştururken kaçınılacak ülke kodları",
+                "tor_exclude_enabled", "tor_excluded_countries", true);
+        addNodeRow(nodesBox, "Giriş Düğümleri",
+                "İlk atlama için kullanılacak düğümlerin ülke kodları",
+                "tor_entry_enabled", "tor_entry_countries", false);
+        // Strict Nodes satiri
+        LinearLayout strictRow = row(nodesBox, 10);
+        LinearLayout strictTexts = vertical(strictRow);
+        strictTexts.addView(text("Strict Nodes", 13, true, C_TEXT));
+        strictTexts.addView(text("Yalnızca yukarıdaki seçimlere uyulur; bağlantı zorlaşabilir.", 11, false, C_DIM));
+        Switch strictSwitch = new Switch(this);
+        strictSwitch.setChecked(prefs.getBoolean("tor_strict", false));
+        strictSwitch.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
+        strictSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("tor_strict", checked).apply();
+            addLog("Strict Nodes " + (checked ? "açık" : "kapalı"));
+        });
+        strictRow.addView(strictSwitch);
+        // I2P kartı (Faz 4)
+        LinearLayout i2pCard = card(pageChannels);
+        i2pCard.addView(text("I2P", 14, true, C_DIM));
+        i2pCard.addView(text("Yakında — Faz 4", 12, false, C_DIM));
+
+        // ---- Uygulamalar sayfasi ----
+        pageApps.addView(sectionLabel("Uygulamalar"));
+        LinearLayout appsCard = card(pageApps);
         TextView appsNote = text("Anahtarı açık uygulama tünel dışında kalır (Tor'da aktif; WireGuard'da yakında).", 12, false, C_DIM);
         appsCard.addView(appsNote);
         appsList = new LinearLayout(this);
         appsList.setOrientation(LinearLayout.VERTICAL);
+        android.widget.EditText searchField = new android.widget.EditText(this);
+        searchField.setHint("Uygulama ara…");
+        searchField.setSingleLine(true);
+        searchField.setTextColor(C_TEXT);
+        searchField.setHintTextColor(C_DIM);
+        searchField.setBackground(roundedBg(C_STOP, 8));
+        searchField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        searchField.setLayoutParams(topMargin(searchField.getLayoutParams(), 8));
+        searchField.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
+                filterApps(s == null ? "" : s.toString());
+            }
+            @Override public void afterTextChanged(android.text.Editable s) { }
+        });
+        appsCard.addView(searchField);
+
         LinearLayout bulkRow = row(appsCard, 10);
         Button bulkTunnel = accentButton("Tümünü tünelde yap");
         bulkTunnel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
@@ -378,15 +462,17 @@ public class MainActivity extends Activity {
 
         ScrollView appsScroll = new ScrollView(this);
         appsScroll.setLayoutParams(topMargin(appsScroll.getLayoutParams(), 10));
-        appsScroll.getLayoutParams().height = dp(180);
+        appsScroll.getLayoutParams().height = dp(420);
         appsScroll.addView(appsList);
         appsCard.addView(appsScroll);
-        TextView appsLoading = text("Uygulama listesi yükleniyor…", 12, false, C_DIM);
-        appsList.addView(appsLoading);
 
-        // ---- Günlük ----
-        root.addView(sectionLabel("Günlük"));
-        LinearLayout logCard = card(root);
+        // ---- Gunluk sayfasi ----
+        LinearLayout connCard = card(pageLog);
+        connCard.addView(text("Bağlantılar", 14, true, C_TEXT));
+        connView = text("Henüz bağlantı yok — kanalı başlatınca burada görünecek.", 12, false, C_DIM);
+        connCard.addView(withTopMargin(connView, 6));
+        pageLog.addView(sectionLabel("Günlük"));
+        LinearLayout logCard = card(pageLog);
         logView = text("", 12, false, C_TEXT);
         logCard.addView(logView);
         Button exportBtn = accentButton("Günlüğü dışa aktar");
@@ -394,7 +480,24 @@ public class MainActivity extends Activity {
         exportBtn.setOnClickListener(v -> exportLog());
         logCard.addView(exportBtn);
 
-        setContentView(scroll);
+        // Alt sekme cubugu
+        LinearLayout bottomNav = new LinearLayout(this);
+        bottomNav.setOrientation(LinearLayout.HORIZONTAL);
+        bottomNav.setBackgroundColor(C_CARD);
+        bottomNav.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
+        fixedRoot.addView(bottomNav);
+        navChannelsBtn = navButton("Kanallar");
+        navAppsBtn = navButton("Uygulamalar");
+        navLogBtn = navButton("Günlük");
+        navChannelsBtn.setOnClickListener(v -> showPage(0));
+        navAppsBtn.setOnClickListener(v -> showPage(1));
+        navLogBtn.setOnClickListener(v -> showPage(2));
+        bottomNav.addView(navChannelsBtn);
+        bottomNav.addView(navAppsBtn);
+        bottomNav.addView(navLogBtn);
+
+        setContentView(fixedRoot);
         requestNotificationPermission();
         registerStatusReceiver();
         if (!prefs.contains("tor_excluded_countries")) {
@@ -408,6 +511,18 @@ public class MainActivity extends Activity {
         restoreProfile();
         refreshToggles();
         loadApps();
+        showPage(0);
+        // Ekran yeniden acildiyssa arka plandaki servisin gercek durumunu goster
+        String stChannel = PerdeVpnService.currentChannelState;
+        if (stChannel != null && !"none".equals(stChannel)) {
+            activeChannel = stChannel;
+            setStatus(PerdeVpnService.currentStatusText != null && !PerdeVpnService.currentStatusText.isEmpty()
+                    ? PerdeVpnService.currentStatusText
+                    : getString(R.string.status_connected, stChannel),
+                    "DNS: " + (PerdeVpnService.currentDnsText != null ? PerdeVpnService.currentDnsText : ""));
+            refreshToggles();
+            addLog("Servis durumu geri yüklendi: " + stChannel);
+        }
         addLog("Perde hazır");
     }
 
@@ -425,6 +540,7 @@ public class MainActivity extends Activity {
         filter.addAction("com.prt.perde.TUNNEL_STATUS");
         filter.addAction("com.prt.perde.TUNNEL_CONNECTED");
         filter.addAction("com.prt.perde.TUNNEL_FAILED");
+        filter.addAction("com.prt.perde.CONNECTIONS");
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -652,57 +768,37 @@ public class MainActivity extends Activity {
     }
 
     private void showCountryPickerDialog(String title, String prefKey, TextView valueView) {
+        // Tek liste: isaretli = listedeki ulke (orn. Hariç Düğümler satirindan acilinca
+        // bolme: isaretlenenler haric tutulur). Iki sutun yok; gorev satirdan belli.
         Set<String> temp = new HashSet<>(prefs.getStringSet(prefKey, new HashSet<>()));
 
-        LinearLayout rootLayout = new LinearLayout(this);
-        rootLayout.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
-        rootLayout.setPadding(pad, pad, pad, 0);
+        list.setPadding(pad, pad, pad, pad);
+        for (int i = 0; i < COUNTRY_CODES.length; i++) {
+            final String code = COUNTRY_CODES[i];
+            android.widget.CheckBox cb = new android.widget.CheckBox(this);
+            cb.setText(COUNTRY_LABELS[i]);
+            cb.setTextColor(C_TEXT);
+            cb.setTextSize(14);
+            cb.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+            cb.setChecked(temp.contains(code));
+            cb.setOnCheckedChangeListener((b, checked) -> {
+                if (checked) temp.add(code);
+                else temp.remove(code);
+            });
+            list.addView(cb);
+        }
 
-        // Sol sutun: Dahil et
-        LinearLayout leftCol = new LinearLayout(this);
-        leftCol.setOrientation(LinearLayout.VERTICAL);
-        leftCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView hIncluded = text("Dahil et", 14, true, C_GREEN);
-        hIncluded.setGravity(android.view.Gravity.CENTER);
-        leftCol.addView(hIncluded);
-        LinearLayout includedBox = new LinearLayout(this);
-        includedBox.setOrientation(LinearLayout.VERTICAL);
-        ScrollView includedScroll = new ScrollView(this);
-        LinearLayout.LayoutParams incLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(380));
-        incLp.topMargin = dp(8);
-        includedScroll.setLayoutParams(incLp);
-        includedScroll.addView(includedBox);
-        leftCol.addView(includedScroll);
-        rootLayout.addView(leftCol);
-
-        // Sag sutun: Hariç tut
-        LinearLayout rightCol = new LinearLayout(this);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        rightLp.leftMargin = dp(12);
-        rightCol.setLayoutParams(rightLp);
-        TextView hExcluded = text("Hariç tut", 14, true, C_RED);
-        hExcluded.setGravity(android.view.Gravity.CENTER);
-        rightCol.addView(hExcluded);
-        LinearLayout excludedBox = new LinearLayout(this);
-        excludedBox.setOrientation(LinearLayout.VERTICAL);
-        ScrollView excludedScroll = new ScrollView(this);
-        LinearLayout.LayoutParams excLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(380));
-        excLp.topMargin = dp(8);
-        excludedScroll.setLayoutParams(excLp);
-        excludedScroll.addView(excludedBox);
-        rightCol.addView(excludedScroll);
-        rootLayout.addView(rightCol);
-
-        refreshCountryLists(temp, includedBox, excludedBox);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(420)));
+        scroll.addView(list);
 
         new AlertDialog.Builder(this)
                 .setTitle(title)
-                .setView(rootLayout)
+                .setView(scroll)
                 .setPositiveButton("Tamam", (dialog, which) -> {
                     prefs.edit().putStringSet(prefKey, temp).apply();
                     if (valueView != null) valueView.setText(formatCountrySummary(temp));
@@ -710,46 +806,6 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("İptal", null)
                 .show();
-    }
-
-    private void refreshCountryLists(Set<String> temp, LinearLayout includedBox, LinearLayout excludedBox) {
-        includedBox.removeAllViews();
-        excludedBox.removeAllViews();
-        boolean anyIncluded = false;
-        boolean anyExcluded = false;
-        for (int i = 0; i < COUNTRY_CODES.length; i++) {
-            final String code = COUNTRY_CODES[i];
-            final String label = COUNTRY_LABELS[i];
-            TextView row = text(label, 13, false, C_TEXT);
-            row.setPadding(dp(8), dp(9), dp(8), dp(9));
-            row.setBackground(roundedBg(C_CARD, 8));
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = dp(6);
-            row.setLayoutParams(rlp);
-            if (temp.contains(code)) {
-                anyExcluded = true;
-                row.setTextColor(C_RED);
-                row.setOnClickListener(v -> {
-                    temp.remove(code);
-                    refreshCountryLists(temp, includedBox, excludedBox);
-                });
-                excludedBox.addView(row);
-            } else {
-                anyIncluded = true;
-                row.setOnClickListener(v -> {
-                    temp.add(code);
-                    refreshCountryLists(temp, includedBox, excludedBox);
-                });
-                includedBox.addView(row);
-            }
-        }
-        if (!anyIncluded) {
-            includedBox.addView(text("—", 13, false, C_DIM));
-        }
-        if (!anyExcluded) {
-            excludedBox.addView(text("Yok", 13, false, C_DIM));
-        }
     }
 
     private void styleModeButton(Button b, int mode) {
@@ -788,11 +844,59 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showAppNotification(String text) {
+        try {
+            Intent stopIntent = new Intent(this, PerdeVpnService.class);
+            stopIntent.setAction("com.prt.perde.STOP_ALL");
+            android.app.PendingIntent pi = android.app.PendingIntent.getService(this, 0, stopIntent,
+                    android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            android.app.Notification n = new android.app.Notification.Builder(this, "perde_vpn_channel")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle("Perde")
+                    .setContentText(text)
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .addAction(new android.app.Notification.Action(android.R.drawable.ic_menu_close_clear_cancel, "Durdur", pi))
+                    .build();
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(78, n);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void openVpnSettings() {
         try {
             startActivity(new Intent("android.settings.VPN_SETTINGS"));
         } catch (Exception e) {
             Toast.makeText(this, "VPN ayarları açılamadı", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private Button navButton(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        return b;
+    }
+
+    private void styleNavBtn(Button b, boolean selected) {
+        if (b == null) return;
+        b.setTextColor(selected ? Color.WHITE : C_DIM);
+        b.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        b.setBackgroundColor(selected ? C_ACCENT : Color.TRANSPARENT);
+    }
+
+    private void showPage(int idx) {
+        if (pageChannels != null) pageChannels.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        if (pageApps != null) pageApps.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        if (pageLog != null) pageLog.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        styleNavBtn(navChannelsBtn, idx == 0);
+        styleNavBtn(navAppsBtn, idx == 1);
+        styleNavBtn(navLogBtn, idx == 2);
+        if (contentScrollView != null) {
+            contentScrollView.post(() -> contentScrollView.scrollTo(0, 0));
         }
     }
 
@@ -824,13 +928,40 @@ public class MainActivity extends Activity {
 
     private void populateApps(List<ApplicationInfo> apps) {
         lastApps = apps;
+        renderApps(apps);
+    }
+
+    private void filterApps(String query) {
+        String q = query.trim().toLowerCase(Locale.getDefault());
+        if (q.isEmpty()) {
+            renderApps(lastApps);
+            return;
+        }
+        java.util.List<ApplicationInfo> filtered = new ArrayList<>();
+        for (ApplicationInfo ai : lastApps) {
+            if (ai.loadLabel(getPackageManager()).toString().toLowerCase(Locale.getDefault()).contains(q)) {
+                filtered.add(ai);
+            }
+        }
+        renderApps(filtered);
+    }
+
+    private void renderApps(List<ApplicationInfo> apps) {
         rowViews.clear();
         PackageManager pm = getPackageManager();
         Set<String> excluded = new HashSet<>(prefs.getStringSet("excluded_apps", new HashSet<>()));
         Set<String> blocked = new HashSet<>(prefs.getStringSet("blocked_apps", new HashSet<>()));
         Set<String> allowWhenBlocked = new HashSet<>(prefs.getStringSet("allow_when_blocked_apps", new HashSet<>()));
         appsList.removeAllViews();
-        for (ApplicationInfo ai : apps) {
+        // "Trafik durdurulunca izin ver" isaretli uygulamalar en ustte
+        java.util.List<ApplicationInfo> sorted = new ArrayList<>(apps);
+        sorted.sort((a, b) -> {
+            boolean aa = allowWhenBlocked.contains(a.packageName);
+            boolean bb = allowWhenBlocked.contains(b.packageName);
+            if (aa != bb) return aa ? -1 : 1;
+            return 0;
+        });
+        for (ApplicationInfo ai : sorted) {
             String pkg = ai.packageName;
             String label = ai.loadLabel(pm).toString();
             int mode = blocked.contains(pkg) ? 2 : (excluded.contains(pkg) ? 1 : 0);
@@ -1315,6 +1446,12 @@ public class MainActivity extends Activity {
         try {
             WireGuardChannel.start(this, currentProfilePath, "perde_wg");
             activeChannel = "wireguard";
+            PerdeVpnService.currentChannelState = "wireguard";
+            PerdeVpnService.currentStatusText = getString(R.string.status_connected, "WireGuard");
+            PerdeVpnService.currentDnsText = "";
+            prefs.edit().putString("widget_channel", "wireguard").putString("last_channel", "wireguard").apply();
+            showAppNotification(getString(R.string.status_connected, "WireGuard"));
+            PerdeWidgetProvider.updateAll(this);
             String pname = new File(currentProfilePath).getName();
             setStatus(getString(R.string.status_connected, "WireGuard"), "Profil: " + pname);
             addLog("WireGuard bağlandı: " + pname);
@@ -1362,6 +1499,16 @@ public class MainActivity extends Activity {
     private void stopVpn() {
         WireGuardChannel.stop(this);
         stopPerdeService();
+        PerdeVpnService.currentChannelState = "none";
+        PerdeVpnService.currentStatusText = "";
+        PerdeVpnService.currentDnsText = "";
+        prefs.edit().putString("widget_channel", "none").apply();
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(78);
+        } catch (Exception ignored) {
+        }
+        PerdeWidgetProvider.updateAll(this);
         activeChannel = "none";
         setStatus(getString(R.string.status_stopped), "");
         addLog("Bağlantı kesildi");

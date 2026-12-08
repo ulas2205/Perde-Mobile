@@ -40,5 +40,28 @@
                 android:name="android.support.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
         </service>
+        <receiver
+            android:name=".PerdeWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.prt.perde.WIDGET_TOGGLE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_perde_info" />
+        </receiver>
+        <receiver
+            android:name=".PerdeTrafficWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_traffic_info" />
+        </receiver>
     </application>
 </manifest>

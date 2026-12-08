@@ -1,8 +1,23 @@
 package pan.alexander.tordnscrypt.vpn.service;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.VpnService;
 import android.util.Log;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import com.prt.perde.PerdeTrafficWidgetProvider;
 
 import pan.alexander.tordnscrypt.vpn.Allowed;
 import pan.alexander.tordnscrypt.vpn.Packet;
@@ -83,6 +98,7 @@ public class ServiceVPN extends VpnService {
         Log.w(TAG, "nativeExit: " + reason);
         try {
             Intent i = new Intent("com.prt.perde.TUNNEL_STATUS");
+            i.setPackage(getPackageName());
             i.putExtra("status", "Bağlı değil");
             i.putExtra("dns", reason != null ? reason : "");
             sendBroadcast(i);
@@ -95,16 +111,202 @@ public class ServiceVPN extends VpnService {
         Log.e(TAG, "nativeError " + error + ": " + message);
     }
 
-    /** Native kodundan çağrılabilir callback (paket kaydı; Perde'de no-op). */
+    // ---- Baglanti kaydi (Gunluk sayfasi): native paket/DNS geri-cagrilarindan beslenir ----
+
+    private static class Conn {
+        int uid;
+        String daddr;
+        int dport;
+        int protocol;
+        String dir;
+        String query;
+        long lastSeen;
+        long packets;
+        long sent;
+        long received;
+    }
+
+    private static final LinkedHashMap<String, Conn> CONNS = new LinkedHashMap<>();
+    private static final HashMap<Integer, String> UID_LABELS = new HashMap<>();
+    private static long lastConnBroadcast = 0;
+
+    /** Native kodundan çağrılabilir callback (paket kaydı). */
     public void logPacket(Packet packet) {
+        if (packet == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            boolean incoming = packet.daddr != null
+                    && (packet.daddr.startsWith("10.") || packet.daddr.contains("fd00:"));
+            String key = packet.uid + "|" + packet.daddr + "|" + packet.dport + "|" + packet.protocol;
+            synchronized (CONNS) {
+                Conn c = CONNS.get(key);
+                if (c == null) {
+                    c = new Conn();
+                    c.uid = packet.uid;
+                    c.daddr = packet.daddr;
+                    c.dport = packet.dport;
+                    c.protocol = packet.protocol;
+                    c.dir = incoming ? "gelen" : "giden";
+                    CONNS.put(key, c);
+                    while (CONNS.size() > 200) {
+                        Iterator<Map.Entry<String, Conn>> it = CONNS.entrySet().iterator();
+                        it.next();
+                        it.remove();
+                    }
+                }
+                c.packets++;
+                c.lastSeen = now;
+            }
+            maybeBroadcastConnections();
+        } catch (Exception ignored) {
+        }
     }
 
-    /** Native kodundan çağrılabilir callback (DNS çözüm kaydı; Perde'de no-op). */
+    /** Native kodundan çağrılabilir callback (DNS çözüm kaydı). */
     public void dnsResolved(ResourceRecord rr) {
+        if (rr == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            String key = "DNS|" + rr.QName + "|" + rr.Resource;
+            synchronized (CONNS) {
+                Conn c = CONNS.get(key);
+                if (c == null) {
+                    c = new Conn();
+                    c.uid = -1;
+                    c.daddr = rr.Resource;
+                    c.dport = 53;
+                    c.protocol = 17;
+                    c.dir = "dns";
+                    c.query = rr.QName;
+                    CONNS.put(key, c);
+                    while (CONNS.size() > 200) {
+                        Iterator<Map.Entry<String, Conn>> it = CONNS.entrySet().iterator();
+                        it.next();
+                        it.remove();
+                    }
+                }
+                c.packets++;
+                c.lastSeen = now;
+            }
+            maybeBroadcastConnections();
+        } catch (Exception ignored) {
+        }
     }
 
-    /** Native kodundan çağrılabilir callback (kullanım sayacı; Perde'de no-op). */
+    /** Native kodundan çağrılabilir callback (kullanım sayacı). */
     public void accountUsage(Usage usage) {
+        if (usage == null) return;
+        synchronized (CONNS) {
+            for (Conn c : CONNS.values()) {
+                if (c.uid == usage.Uid && usage.DAddr != null && usage.DAddr.equals(c.daddr) && c.dport == usage.DPort) {
+                    c.sent = usage.Sent;
+                    c.received = usage.Received;
+                }
+            }
+        }
+    }
+
+    private String firstPackageForUid(int uid) {
+        try {
+            String[] pkgs = getPackageManager().getPackagesForUid(uid);
+            if (pkgs != null && pkgs.length > 0) return pkgs[0];
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String resolveLabel(int uid) {
+        synchronized (UID_LABELS) {
+            String cached = UID_LABELS.get(uid);
+            if (cached != null) return cached;
+            String label = "uid:" + uid;
+            try {
+                String pkg = firstPackageForUid(uid);
+                if (pkg != null) {
+                    label = getPackageManager().getApplicationLabel(
+                            getPackageManager().getApplicationInfo(pkg, 0)).toString();
+                }
+            } catch (Exception ignored) {
+            }
+            UID_LABELS.put(uid, label);
+            return label;
+        }
+    }
+
+    private static String fmtBytes(long bytes) {
+        if (bytes < 1024) return bytes + "B";
+        long kb = bytes / 1024;
+        if (kb < 1024) return kb + "KB";
+        return (kb / 1024) + "MB";
+    }
+
+    private void maybeBroadcastConnections() {
+        long now = System.currentTimeMillis();
+        synchronized (CONNS) {
+            if (now - lastConnBroadcast < 2000) return;
+            lastConnBroadcast = now;
+        }
+        try {
+            Set<String> blocked = new HashSet<>();
+            try {
+                SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+                Set<String> s = p.getStringSet("blocked_apps", new HashSet<>());
+                if (s != null) blocked.addAll(s);
+            } catch (Exception ignored) {
+            }
+
+            ArrayList<Conn> snapshot;
+            synchronized (CONNS) {
+                snapshot = new ArrayList<>(CONNS.values());
+            }
+            snapshot.sort((x, y) -> Long.compare(y.lastSeen, x.lastSeen));
+
+            SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
+            ArrayList<String> lines = new ArrayList<>();
+            for (Conn c : snapshot) {
+                if (lines.size() >= 30) break;
+                String pkg = c.uid >= 0 ? firstPackageForUid(c.uid) : null;
+                String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) ? "⛔ " : "";
+                String time = fmt.format(new Date(c.lastSeen));
+                if ("dns".equals(c.dir)) {
+                    lines.add(mark + time + "  DNS  " + c.query + " → " + c.daddr);
+                } else {
+                    String proto = c.protocol == 6 ? "TCP" : c.protocol == 17 ? "UDP" : "IP" + c.protocol;
+                    String line = mark + time + "  " + resolveLabel(c.uid) + " " + c.dir + " → "
+                            + c.daddr + ":" + c.dport + "/" + proto + " · " + c.packets + " pkt";
+                    long total = c.sent + c.received;
+                    if (total > 0) {
+                        line += " · ↓" + fmtBytes(c.received) + " ↑" + fmtBytes(c.sent);
+                    }
+                    lines.add(line);
+                }
+            }
+
+            // Trafik widget'i verisi: son baglantilar + toplamlar
+            try {
+                long downTotal = 0;
+                long upTotal = 0;
+                synchronized (CONNS) {
+                    for (Conn c : CONNS.values()) {
+                        downTotal += c.received;
+                        upTotal += c.sent;
+                    }
+                }
+                getSharedPreferences("perde_prefs", MODE_PRIVATE).edit()
+                        .putString("widget_lines", String.join("\n", lines))
+                        .putString("widget_down", fmtBytes(downTotal))
+                        .putString("widget_up", fmtBytes(upTotal))
+                        .apply();
+                PerdeTrafficWidgetProvider.updateAll(this);
+            } catch (Exception ignored) {
+            }
+
+            Intent i = new Intent("com.prt.perde.CONNECTIONS");
+            i.setPackage(getPackageName());
+            i.putStringArrayListExtra("lines", lines);
+            sendBroadcast(i);
+        } catch (Exception ignored) {
+        }
     }
 
     /** Native kodundan çağrılabilir callback (DNS yeniden-bağlama koruması). */
@@ -118,6 +320,73 @@ public class ServiceVPN extends VpnService {
      * üzerinden hedefe normal iletilir (filtre yok).
      */
     public Allowed isAddressAllowed(Packet packet) {
+        try {
+            if (packet != null && packet.uid >= 0) {
+                packet.allowed = !isTrafficStoppedForUid(packet.uid);
+            }
+        } catch (Exception ignored) {
+        }
         return new Allowed();
+    }
+
+    // Tercih onbellegi (her pakette SharedPreferences okumamak icin 5 sn)
+    private static java.util.Set<String> cachedBlocked = null;
+    private static java.util.Set<String> cachedAllowBlocked = null;
+    private static boolean cachedGlobalBlock = false;
+    private static long prefsCacheAt = 0;
+    private static final java.util.HashMap<Integer, String> UID_PKG = new java.util.HashMap<>();
+
+    private String packageForUidCached(int uid) {
+        synchronized (UID_PKG) {
+            String pkg = UID_PKG.get(uid);
+            if (pkg != null) return pkg;
+        }
+        String found = firstPackageForUid(uid);
+        if (found != null) {
+            synchronized (UID_PKG) {
+                UID_PKG.put(uid, found);
+            }
+        }
+        return found;
+    }
+
+    private void refreshPrefsCache() {
+        long now = System.currentTimeMillis();
+        synchronized (UID_PKG) {
+            if (now - prefsCacheAt < 5000 && cachedBlocked != null) return;
+            prefsCacheAt = now;
+        }
+        try {
+            SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            java.util.Set<String> bl = p.getStringSet("blocked_apps", new HashSet<>());
+            java.util.Set<String> al = p.getStringSet("allow_when_blocked_apps", new HashSet<>());
+            synchronized (UID_PKG) {
+                cachedBlocked = bl != null ? bl : new HashSet<>();
+                cachedAllowBlocked = al != null ? al : new HashSet<>();
+                cachedGlobalBlock = p.getBoolean("global_block", false);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Paketin gecisine izin verilmiyor mu? (Engelli modu veya genel durdurma) */
+    private boolean isTrafficStoppedForUid(int uid) {
+        String pkg = packageForUidCached(uid);
+        if (pkg == null) return false;
+        if (pkg.equals(getPackageName())) return false;
+        refreshPrefsCache();
+        java.util.Set<String> bl;
+        java.util.Set<String> al;
+        boolean gb;
+        synchronized (UID_PKG) {
+            bl = cachedBlocked;
+            al = cachedAllowBlocked;
+            gb = cachedGlobalBlock;
+        }
+        if (bl != null && bl.contains(pkg)) return true;
+        if (gb) {
+            return al == null || !al.contains(pkg);
+        }
+        return false;
     }
 }

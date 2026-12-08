@@ -3,6 +3,7 @@ package com.prt.perde;
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
+import android.app.PendingIntent;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -56,6 +57,11 @@ public class PerdeVpnService extends VpnService {
     // Faz 3: DNSCrypt + engelli uygulamalar + baglanti bildirimleri
     private static final int DNSCRYPT_PORT = 5354;
     private Process dnscryptProcess = null;
+    // Ekran/widget senkronu icin son durum (aktivite onCreate'de okur)
+    public static volatile String currentChannelState = "none";
+    public static volatile String currentStatusText = "";
+    public static volatile String currentDnsText = "";
+
     private volatile boolean stopping = false;
     private volatile boolean connected = false;
     private final List<Integer> appliedBlockedUids = new ArrayList<>();
@@ -86,7 +92,16 @@ public class PerdeVpnService extends VpnService {
     public int onStartCommand(android.content.Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
 
-        if ("com.prt.perde.BLOCK_ALL".equals(action)) {
+        if ("com.prt.perde.STOP_ALL".equals(action)) {
+            new Thread(() -> {
+                stopping = true;
+                try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
+                stopTor();
+                closeTunnel();
+                stopSelf();
+            }, "PerdeStopAll").start();
+            return START_NOT_STICKY;
+        } else if ("com.prt.perde.BLOCK_ALL".equals(action)) {
             // Tum trafigi durdur: paket iletimi olmayan kara delik tunel
             startBlackholeTunnel();
         } else if ("com.prt.perde.START_TOR".equals(action)) {
@@ -163,6 +178,31 @@ public class PerdeVpnService extends VpnService {
         if (tunnel != null) {
             connected = true;
             applyBlockedApps();
+            // Paket dongusu: durdurulan denemeler gunluge dusur (isAddressAllowed karar verir)
+            try {
+                nativeVPN = new pan.alexander.tordnscrypt.vpn.service.ServiceVPN();
+                nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
+                nativeVPN.jni_start(nativeContext);
+                nativeVPN.jni_socks5_for_tor("", 0, "", "", false, 0);
+                final int tunFd = tunnel.getFd();
+                final long ctx = nativeContext;
+                final pan.alexander.tordnscrypt.vpn.service.ServiceVPN vpn = nativeVPN;
+                nativeLoopRunning = true;
+                packetThread = new Thread(() -> {
+                    try {
+                        Log.i(TAG, "Kara delik dongusu basladi, tun=" + tunFd);
+                        vpn.jni_run(ctx, tunFd, false, 0, false, true, true);
+                    } catch (Throwable t) {
+                        Log.e(TAG, "Kara delik jni_run hatasi", t);
+                    } finally {
+                        nativeLoopRunning = false;
+                    }
+                });
+                packetThread.setDaemon(true);
+                packetThread.start();
+            } catch (Throwable t) {
+                Log.e(TAG, "Kara delik dongusu baslatilamadi", t);
+            }
             sendTunnelStatusBroadcast("Trafik durduruldu", "");
         } else {
             sendTunnelStatusBroadcast("Bağlı değil", "VPN kurulamadı");
@@ -686,8 +726,49 @@ public class PerdeVpnService extends VpnService {
     }
 
     /** Tünel durumu değişince activity'e broadcast gönder */
+    private Notification buildStatusNotification(String status) {
+        Intent stopIntent = new Intent(this, PerdeVpnService.class);
+        stopIntent.setAction("com.prt.perde.STOP_ALL");
+        PendingIntent pi = PendingIntent.getService(this, 0, stopIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, "perde_vpn_channel")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Perde")
+                .setContentText(status)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .addAction(new Notification.Action(android.R.drawable.ic_menu_close_clear_cancel, "Durdur", pi))
+                .build();
+    }
+
     private void sendTunnelStatusBroadcast(String status, String dns) {
+        try {
+            String ch;
+            if (status.contains("durduruldu")) ch = "blockall";
+            else if (status.startsWith("Bağlı değil")) ch = "none";
+            else if (status.contains("Tor")) ch = "tor";
+            else if (status.startsWith("Bağlı")) ch = "plain";
+            else ch = "none";
+            currentChannelState = ch;
+            currentStatusText = status;
+            currentDnsText = dns != null ? dns : "";
+            SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            SharedPreferences.Editor ed = p.edit().putString("widget_channel", ch);
+            if (!"wireguard".equals(ch) && !"none".equals(ch) && !"blockall".equals(ch)) {
+                ed.putString("last_channel", ch);
+            }
+            ed.apply();
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if ("none".equals(ch)) {
+                if (nm != null) nm.cancel(78);
+            } else if (nm != null) {
+                nm.notify(78, buildStatusNotification(status));
+            }
+            PerdeWidgetProvider.updateAll(this);
+        } catch (Exception ignored) {
+        }
         Intent intent = new Intent("com.prt.perde.TUNNEL_STATUS");
+        intent.setPackage(getPackageName());
         intent.putExtra("status", status);
         intent.putExtra("dns", dns);
         sendBroadcast(intent);
