@@ -120,6 +120,8 @@ public class MainActivity extends Activity {
     private String currentProfilePath = null;
     private String pendingChannel = null;
     private boolean monitorUserStopped = false;
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable pendingTunnelRestart = null;
     private Switch monitorToggleRef;
     private String activeChannel = "none"; // none | wireguard | tor | plain
     private final List<String> logLines = new ArrayList<>();
@@ -935,6 +937,7 @@ public class MainActivity extends Activity {
         prefs.edit().putStringSet("excluded_apps", exc).putStringSet("blocked_apps", blk).apply();
         populateApps(lastApps);
         addLog(mode == 1 ? "Tüm uygulamalar direkt moda alındı" : "Tüm uygulamalar tünel moduna alındı");
+        scheduleTunnelRestartForExclusions("toplu");
     }
 
     private void exportLog() {
@@ -1346,6 +1349,7 @@ public class MainActivity extends Activity {
     }
 
     private void setAppMode(String pkg, int mode, String label) {
+        int prevMode = appModeOf(pkg);
         Set<String> exc = new HashSet<>(prefs.getStringSet("excluded_apps", new HashSet<>()));
         Set<String> blk = new HashSet<>(prefs.getStringSet("blocked_apps", new HashSet<>()));
         exc.remove(pkg);
@@ -1359,7 +1363,29 @@ public class MainActivity extends Activity {
             styleChips(rv.chips, mode);
         }
         addLog(label + ": mod = " + (mode == 1 ? "Direkt" : mode == 2 ? "Engelli" : "Tünel"));
+        // Direkt/Tünel degisimi builder dislamasina baglidir; canli tunel
+        // kurulurken sabitlendiği icin aktif tuneli yenilemek gerekir.
+        // (Engelli modu callback ile canli uygulanir, yenileme gerekmez.)
+        if (prevMode == 1 || mode == 1) {
+            scheduleTunnelRestartForExclusions(label);
+        }
+    }
 
+    /** Direkt listesi degisince aktif tuneli (Tor/izleme/karadelik) yeniler. */
+    private void scheduleTunnelRestartForExclusions(String reason) {
+        String ch = activeChannel;
+        if (!"tor".equals(ch) && !"plain".equals(ch) && !"blockall".equals(ch)) return;
+        final String act = "tor".equals(ch) ? "com.prt.perde.START_TOR"
+                : "blockall".equals(ch) ? "com.prt.perde.BLOCK_ALL"
+                : "com.prt.perde.START_MONITOR";
+        if (pendingTunnelRestart != null) mainHandler.removeCallbacks(pendingTunnelRestart);
+        pendingTunnelRestart = () -> {
+            Intent i = new Intent(this, PerdeVpnService.class);
+            i.setAction(act);
+            startService(i);
+            addLog("Direkt listesi uygulandı (" + reason + "), tünel yenileniyor…");
+        };
+        mainHandler.postDelayed(pendingTunnelRestart, 800);
     }
 
     private void styleChips(Button[] chips, int mode) {

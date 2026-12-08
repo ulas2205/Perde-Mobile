@@ -220,7 +220,7 @@ public class ServiceVPN extends VpnService {
                     c.daddr = rr.Resource;
                     c.dport = 53;
                     c.protocol = 17;
-                    c.dir = "dns";
+                    c.dir = rr.Rcode != 0 ? "dnsb" : "dns";
                     c.query = rr.QName;
                     CONNS.put(key, c);
                     while (CONNS.size() > 200) {
@@ -231,9 +231,37 @@ public class ServiceVPN extends VpnService {
                 }
                 c.packets++;
                 c.lastSeen = now;
+                c.dir = rr.Rcode != 0 ? "dnsb" : "dns";
             }
             maybeBroadcastConnections();
         } catch (Exception ignored) {
+        }
+    }
+
+    // ---- getUidQ: native paket->uid eşlemesi (InviZible referansı) ----
+    // ConnectivityManager.getConnectionOwnerUid sistemden çözer; root/proc gerekmez.
+    @androidx.annotation.Keep
+    public int getUidQ(int version, int protocol, String saddr, int sport, String daddr, int dport) {
+        if (saddr == null || daddr == null) {
+            return android.os.Process.INVALID_UID;
+        }
+        // ICMP workaround (InviZible ile ayni)
+        if (protocol == 1 || protocol == 58) {
+            sport = 0;
+            dport = 0;
+            protocol = 17;
+        } else if (protocol != 6 && protocol != 17) {
+            return android.os.Process.INVALID_UID;
+        }
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return android.os.Process.INVALID_UID;
+            java.net.InetSocketAddress local = new java.net.InetSocketAddress(saddr, sport);
+            java.net.InetSocketAddress remote = new java.net.InetSocketAddress(daddr, dport);
+            return cm.getConnectionOwnerUid(protocol, local, remote);
+        } catch (Exception e) {
+            return android.os.Process.INVALID_UID;
         }
     }
 
@@ -313,9 +341,9 @@ public class ServiceVPN extends VpnService {
             ArrayList<String> dests = new ArrayList<>();
             for (Conn c : snapshot) {
                 if (lines.size() >= 60) break;
-                String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) ? "⛔ " : "";
+                String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) || "dnsb".equals(c.dir) ? "⛔ " : "";
                 String time = fmt.format(new Date(c.lastSeen));
-                if ("dns".equals(c.dir)) {
+                if ("dns".equals(c.dir) || "dnsb".equals(c.dir)) {
                     lines.add(mark + time + "  DNS  " + c.query + " → " + c.daddr);
                     pkgs.add("");
                     dests.add(c.query != null ? c.query : "");

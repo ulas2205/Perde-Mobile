@@ -225,6 +225,11 @@ public class PerdeVpnService extends VpnService {
         stopping = false;
         connected = false;
 
+        // DNSCrypt + HaGeZi engeli izleme modunda da calissin (direkt cikis)
+        boolean dnsOk = false;
+        try { dnsOk = startDnsCrypt(false); } catch (Exception ignored) { }
+        if (dnsOk) Log.i(TAG, "İzleme DNSCrypt hazır (5354)");
+
         Builder builder = new Builder();
         builder.setSession(getString(R.string.app_name) + " İzleme");
         builder.addAddress("10.2.0.2", 32);
@@ -253,6 +258,11 @@ public class PerdeVpnService extends VpnService {
             nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
             nativeVPN.jni_start(nativeContext);
             // SOCKS ayarı YOK: paketler direkt internete iletilir, sadece kayıt tutulur.
+            // DNSCrypt açıksa DNS sorguları yerel 5354'e gider (engel listeleri uygulanır).
+            final boolean fDnsOk = dnsOk;
+            if (fDnsOk) {
+                try { nativeVPN.jni_socks5_for_tor("", 0, "", "", false, DNSCRYPT_PORT); } catch (Throwable ignored) { }
+            }
             final int tunFd = tunnel.getFd();
             final long ctx = nativeContext;
             final pan.alexander.tordnscrypt.vpn.service.ServiceVPN vpn = nativeVPN;
@@ -260,7 +270,7 @@ public class PerdeVpnService extends VpnService {
             packetThread = new Thread(() -> {
                 try {
                     Log.i(TAG, "İzleme döngüsü başladı, tun=" + tunFd);
-                    vpn.jni_run(ctx, tunFd, false, 0, false, true, true);
+                    vpn.jni_run(ctx, tunFd, fDnsOk, 0, false, true, true);
                 } catch (Throwable t) {
                     Log.e(TAG, "İzleme jni_run hatası", t);
                 } finally {
@@ -276,7 +286,7 @@ public class PerdeVpnService extends VpnService {
             sendTunnelStatusBroadcast("Bağlı değil", t.getMessage());
             return;
         }
-        sendTunnelStatusBroadcast("Bağlı (İzleme)", "1.1.1.1");
+        sendTunnelStatusBroadcast("Bağlı (İzleme)", dnsOk ? "DNSCrypt:5354" : "1.1.1.1");
     }
 
     /** Varsayılan tünel (eski): izleme tüneline yönlendirilir. */
@@ -373,7 +383,7 @@ public class PerdeVpnService extends VpnService {
         }
 
         // DNSCrypt: Tor SOCKS hazir; sifreli DNS + engel listeleri (varsa)
-        boolean dnsCryptOk = startDnsCrypt();
+        boolean dnsCryptOk = startDnsCrypt(true);
         int dnsJniPort = dnsCryptOk ? DNSCRYPT_PORT : TOR_DNS_PORT;
 
         // ---- 4. VPN tüneli ----
@@ -627,8 +637,9 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
-    /** DNSCrypt proxy baslat (Tor SOCKS uzerinden). Basariliysa port dinliyor. */
-    private boolean startDnsCrypt() {
+    /** DNSCrypt proxy baslat. viaTorSocks=true ise Tor SOCKS uzerinden,
+     *  false ise direkt cikisla (izleme modu). Basariliysa port dinliyor. */
+    private boolean startDnsCrypt(boolean viaTorSocks) {
         try {
             SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
             File dir = new File(getFilesDir(), "dnscrypt");
@@ -645,7 +656,9 @@ public class PerdeVpnService extends VpnService {
             toml.append("listen_addresses = ['127.0.0.1:5354']\n");
             toml.append("ipv6_servers = ").append(v6 ? "true" : "false").append("\n");
             toml.append("server_names = ['dct-de', 'dct-de2', 'dnsforge.de-nofilter', 'nic.cz', 'doh.appliedprivacy.net', 'uncensoreddns-dk-ipv4']\n");
-            toml.append("proxy = 'socks5://127.0.0.1:9050'\n");
+            if (viaTorSocks) {
+                toml.append("proxy = 'socks5://127.0.0.1:9050'\n");
+            }
             if (blockedFile != null) {
                 toml.append("[blocked_names]\nblocked_names_file = 'blocked-names.txt'\n");
             }
