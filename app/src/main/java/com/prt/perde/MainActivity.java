@@ -272,6 +272,29 @@ public class MainActivity extends Activity {
         ksRow.addView(ksSwitch);
         TextView ksNote = text("Tünel kesintisinde trafik sızmaz", 11, false, C_DIM);
         genelCard.addView(ksNote);
+        // Ghost Mode: tum veri once VPN (WireGuard), sonra Tor uzerinden
+        LinearLayout ghostRow = row(genelCard, 12);
+        TextView ghostLabel = text("Ghost Mode", 13, true, C_TEXT);
+        ghostLabel.setLayoutParams(weightParams(ghostLabel));
+        ghostRow.addView(ghostLabel);
+        Switch ghostSwitch = new Switch(this);
+        ghostSwitch.setChecked(prefs.getBoolean("ghost_mode", false));
+        ghostSwitch.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
+        ghostSwitch.setOnCheckedChangeListener((b, checked) -> {
+            prefs.edit().putBoolean("ghost_mode", checked).apply();
+            addLog("Ghost Mode " + (checked ? "açık: tüm veri VPN → Tor" : "kapalı"));
+            if (checked) {
+                if (prefs.getString("wg_profile_path", null) == null) {
+                    addLog("Uyari: Ghost icin WireGuard profili secili degil; Tor direkt gidecek");
+                }
+                startTorChannel();
+            } else if ("tor".equals(activeChannel)) {
+                scheduleTorRestartIfActive("Ghost kapatıldı");
+            }
+        });
+        ghostRow.addView(ghostSwitch);
+        TextView ghostNote = text("İstisnasız tüm veri önce WireGuard, sonra Tor", 11, false, C_DIM);
+        genelCard.addView(ghostNote);
         Button vpnSettingsBtn = accentButton("Android VPN ayarları");
         vpnSettingsBtn.setLayoutParams(topMargin(vpnSettingsBtn.getLayoutParams(), 8));
         vpnSettingsBtn.setOnClickListener(v -> openVpnSettings());
@@ -652,6 +675,24 @@ public class MainActivity extends Activity {
         }
         addLog("Perde hazır");
         maybeStartMonitor();
+        if (!prefs.getBoolean("ghost_setup_asked", false)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Ghost Mode ile mi başlayalım?")
+                    .setMessage("Ghost Mode: tüm veri önce WireGuard (VPN), sonra Tor üzerinden gider — istisnasız. "
+                            + "Daha yavaş olabilir ama iz takibi en zor hâldir. "
+                            + "Sonradan Genel kartındaki anahtardan değiştirilebilir. "
+                            + "Not: WireGuard profili seçili olmalıdır.")
+                    .setPositiveButton("Ghost ile başlat", (d, w) -> {
+                        prefs.edit().putBoolean("ghost_mode", true).putBoolean("ghost_setup_asked", true).apply();
+                        addLog("Ghost Mode ilk kurulumda açıldı");
+                        startTorChannel();
+                    })
+                    .setNegativeButton("Normal başlat", (d, w) -> {
+                        prefs.edit().putBoolean("ghost_mode", false).putBoolean("ghost_setup_asked", true).apply();
+                        addLog("Ghost Mode ilk kurulumda kapalı seçildi");
+                    })
+                    .show();
+        }
     }
 
     /** Kanal kapalıyken Bağlantılar dolsun diye izleme tünelini başlatır. */

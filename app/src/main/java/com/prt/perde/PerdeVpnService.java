@@ -59,6 +59,7 @@ public class PerdeVpnService extends VpnService {
     // Faz 3: DNSCrypt + engelli uygulamalar + baglanti bildirimleri
     private static final int DNSCRYPT_PORT = 5354;
     private Process dnscryptProcess = null;
+    private WgProxyServer wgProxy = null;
     private static final int BLOCK_PROXY_PORT = 5355;
     private java.net.DatagramSocket blockProxySocket = null;
     private volatile boolean blockProxyRun = false;
@@ -386,6 +387,20 @@ public class PerdeVpnService extends VpnService {
         File confFile = new File(torDir, "tor.conf");
         File pidFile = new File(torDir, "tor.pid");
 
+        boolean ghost = getSharedPreferences("perde_prefs", MODE_PRIVATE).getBoolean("ghost_mode", false);
+        if (ghost) {
+            // Tor'un tum baglantilari WG SOCKS uzerinden (Tor-over-VPN)
+            try {
+                boolean wgEarlyOk = startUserspaceWg();
+                Log.i(TAG, "Ghost: Tor oncesi WG baslatma = " + wgEarlyOk);
+                if (!wgEarlyOk) {
+                    if (wgProxy == null) wgProxy = new WgProxyServer();
+                    wgProxy.start();
+                    Log.w(TAG, "Ghost: WG baslatilamadi, Tor direkt proxy ile gidecek");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         String torrc =
                 "SocksPort " + LOOPBACK + ":" + TOR_SOCKS_PORT + "\n" +
                 "SocksPolicy accept " + LOOPBACK + "\n" +
@@ -395,7 +410,7 @@ public class PerdeVpnService extends VpnService {
                 "PidFile " + pidFile.getAbsolutePath() + "\n" +
                 "Log notice stderr\n" +
                 "SafeLogging 1\n" +
-                "ClientOnly 1\n" + excludeNodesConfig();
+                "ClientOnly 1\n" + (ghost ? "Socks5Proxy " + LOOPBACK + ":" + WgProxyServer.PORT + "\n" : "") + excludeNodesConfig();
 
         try {
             Files.write(confFile.toPath(), torrc.getBytes(StandardCharsets.UTF_8));
@@ -468,7 +483,11 @@ public class PerdeVpnService extends VpnService {
             builder.addDisallowedApplication(getPackageName());
         } catch (Exception ignored) {
         }
-        applyExcludedApps(builder, torExcluded());
+        if (!ghost) {
+            applyExcludedApps(builder, torExcluded());
+        } else {
+            Log.i(TAG, "Ghost: tum uygulamalar tunelde (istisnasiz)");
+        }
         // MTU iyileştirme
         try {
             // libinvizible MTU; güvenli varsayılan
@@ -497,9 +516,17 @@ public class PerdeVpnService extends VpnService {
             nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
             nativeVPN.jni_start(nativeContext);
             nativeVPN.jni_socks5_for_tor(LOOPBACK, TOR_SOCKS_PORT, "", "", false, dnsJniPort);
-            // Proxy yok
+            // Proxy = WireGuard cikisi: once userspace WG (Go), olmazsa direkt dialer
             try {
-                nativeVPN.jni_socks5_for_proxy("", 0, "", "");
+                boolean wgOk = startUserspaceWg();
+                if (!wgOk) {
+                    if (wgProxy == null) wgProxy = new WgProxyServer();
+                    wgProxy.start();
+                    Log.i(TAG, "Proxy cikisi: direkt dialer (Java SOCKS5)");
+                } else {
+                    Log.i(TAG, "Proxy cikisi: userspace WireGuard (Go)");
+                }
+                nativeVPN.jni_socks5_for_proxy(LOOPBACK, WgProxyServer.PORT, "", "");
             } catch (Throwable ignored) {
             }
 
@@ -565,6 +592,8 @@ public class PerdeVpnService extends VpnService {
     /** Tor process'i durdur + native paket iletimini kapat. */
     private void stopTor() {
         stopping = true;
+        try { if (wgProxy != null) wgProxy.stop(); } catch (Exception ignored) { }
+        try { if (WgNative.isAvailable()) WgNative.nativeStop(); } catch (Throwable ignored) { }
         stopDnsCrypt();
         clearBlockedApps();
         // Native döngüyü durdur
@@ -714,6 +743,74 @@ public class PerdeVpnService extends VpnService {
             Log.e(TAG, "blocked-names uretilemedi", e);
             return null;
         }
+    }
+
+    /** Secili WireGuard profiliyle userspace WG baslatir; basariliysa true. */
+    private boolean startUserspaceWg() {
+        try {
+            if (!WgNative.isAvailable()) return false;
+            String profilePath = getSharedPreferences("perde_prefs", MODE_PRIVATE)
+                    .getString("wg_profile_path", null);
+            if (profilePath == null || !new File(profilePath).exists()) return false;
+            com.wireguard.config.Config cfg;
+            try (java.io.InputStream in = new FileInputStream(profilePath)) {
+                cfg = com.wireguard.config.Config.parse(in);
+            }
+            String ipc = buildWgIpc(cfg);
+            StringBuilder locals = new StringBuilder();
+            for (com.wireguard.config.InetNetwork a : cfg.getInterface().getAddresses()) {
+                if (locals.length() > 0) locals.append(",");
+                locals.append(a.getAddress().getHostAddress());
+            }
+            int rc = WgNative.nativeStart(ipc, locals.toString(), WgProxyServer.PORT);
+            Log.i(TAG, "userspace WG nativeStart rc=" + rc + " stats=" + WgNative.nativeStats());
+            if (rc == 0) {
+                new Thread(() -> {
+                    try { Thread.sleep(15000); } catch (Exception ignored) { }
+                    try { Log.i(TAG, "userspace WG +15sn stats=" + WgNative.nativeStats()); } catch (Throwable ignored) { }
+                }, "PerdeWgStats").start();
+            }
+            return rc == 0;
+        } catch (Throwable e) {
+            Log.e(TAG, "userspace WG baslatilamadi", e);
+            return false;
+        }
+    }
+
+    /** Config -> wireguard-go IPC bicimi (duz key=value satirlari). */
+    private String buildWgIpc(com.wireguard.config.Config cfg) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("private_key=").append(cfg.getInterface().getKeyPair().getPrivateKey().toHex()).append("\n");
+        sb.append("listen_port=0\n");
+        sb.append("replace_peers=true\n");
+        for (com.wireguard.config.Peer peer : cfg.getPeers()) {
+            sb.append("public_key=").append(peer.getPublicKey().toHex()).append("\n");
+            if (peer.getPreSharedKey().isPresent()) {
+                sb.append("preshared_key=").append(peer.getPreSharedKey().get().toHex()).append("\n");
+            }
+            if (peer.getEndpoint().isPresent()) {
+                com.wireguard.config.InetEndpoint ep = peer.getEndpoint().get();
+                String host = ep.getHost();
+                try {
+                    host = java.net.InetAddress.getByName(host).getHostAddress();
+                } catch (Exception ignored) {
+                }
+                sb.append("endpoint=").append(host).append(":").append(ep.getPort()).append("\n");
+            }
+            boolean anyAllowed = false;
+            for (com.wireguard.config.InetNetwork ai : peer.getAllowedIps()) {
+                sb.append("allowed_ip=").append(ai.toString()).append("\n");
+                anyAllowed = true;
+            }
+            if (!anyAllowed) {
+                sb.append("allowed_ip=0.0.0.0/0\n");
+                sb.append("allowed_ip=::/0\n");
+            }
+            if (peer.getPersistentKeepalive().isPresent()) {
+                sb.append("persistent_keepalive_interval=").append(peer.getPersistentKeepalive().get()).append("\n");
+            }
+        }
+        return sb.toString();
     }
 
     /** DNSCrypt proxy baslat. viaTorSocks=true ise Tor SOCKS uzerinden,

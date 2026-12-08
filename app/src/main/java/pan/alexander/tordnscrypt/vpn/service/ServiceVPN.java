@@ -468,6 +468,64 @@ public class ServiceVPN extends VpnService {
                     "9.9.9.9", "149.112.112.112", "94.140.14.14", "94.140.15.15",
                     "208.67.222.222", "208.67.220.220"));
 
+    private boolean isLanAddress(String addr) {
+        if (addr == null) return true;
+        try {
+            return java.net.InetAddress.getByName(addr).isSiteLocalAddress()
+                    || addr.equals("127.0.0.1") || addr.equals("::1");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean packageInOnSet(int uid, java.util.Set<String> onSet) {
+        if (uid < 0) return false;
+        String pkg = packageForUidCached(uid);
+        if (pkg == null || pkg.equals(getPackageName())) return false;
+        if (onSet == null) return true; // migrasyon oncesi: herkes
+        synchronized (UID_PKG) {
+            return onSet.contains(pkg);
+        }
+    }
+
+    /** Native geri-çağrısı: bu akış Tor çıkışına mı gidiyor? */
+    public boolean isRedirectToTor(int uid, String destAddress, int destPort) {
+        try {
+            if (destAddress == null || isLanAddress(destAddress)) return false;
+            refreshPrefsCache();
+            if (cachedGhost) {
+                String pkg = packageForUidCached(uid);
+                return pkg == null || !pkg.equals(getPackageName());
+            }
+            java.util.Set<String> on;
+            synchronized (UID_PKG) { on = cachedTorOn; }
+            return packageInOnSet(uid, on);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Native geri-çağrısı: bu akış Proxy (WireGuard) çıkışına mı gidiyor? */
+    public boolean isRedirectToProxy(int uid, String destAddress, int destPort) {
+        try {
+            if (destAddress == null || isLanAddress(destAddress)) return false;
+            refreshPrefsCache();
+            java.util.Set<String> torOn;
+            java.util.Set<String> vpnOn;
+            synchronized (UID_PKG) { torOn = cachedTorOn; vpnOn = cachedVpnOn; }
+            if (cachedGhost) return false; // Ghost: her sey Tor'a (WG onun altinda)
+            if (packageInOnSet(uid, torOn)) return false; // Tor oncelikli
+            return packageInOnSet(uid, vpnOn);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Native geri-çağrısı: soketi tünel dışına koru (gerçek servise delege). */
+    public boolean protectSocket(int socket) {
+        return protect(socket);
+    }
+
     public Allowed isAddressAllowed(Packet packet) {
         if (DIAG_ALLOW.incrementAndGet() <= 5 && packet != null) {
             Log.i("PerdeConn", "isAddressAllowed uid=" + packet.uid + " " + packet.daddr + ":" + packet.dport + " proto=" + packet.protocol);
@@ -508,6 +566,9 @@ public class ServiceVPN extends VpnService {
     // Tercih onbellegi (her pakette SharedPreferences okumamak icin 5 sn)
     private static java.util.Set<String> cachedBlocked = null;
     private static java.util.Set<String> cachedDnsOn = null; // null = herkes (migrasyon oncesi)
+    private static java.util.Set<String> cachedTorOn = null;
+    private static java.util.Set<String> cachedVpnOn = null;
+    private static volatile boolean cachedGhost = false;
     private static java.util.Set<String> cachedAllowBlocked = null;
     private static boolean cachedGlobalBlock = false;
     private static long prefsCacheAt = 0;
@@ -538,14 +599,19 @@ public class ServiceVPN extends VpnService {
             java.util.Set<String> bl = new HashSet<>(p.getStringSet("blocked_apps", new HashSet<>()));
             java.util.Set<String> netOff = p.getStringSet("app_net_off", null);
             if (netOff != null) bl.addAll(netOff);
-            java.util.Set<String> dnsOn = p.getBoolean("icons_migrated_v2", false)
-                    ? p.getStringSet("app_dns_on", new HashSet<>()) : null;
+            boolean migrated = p.getBoolean("icons_migrated_v2", false);
+            java.util.Set<String> dnsOn = migrated ? p.getStringSet("app_dns_on", new HashSet<>()) : null;
+            java.util.Set<String> torOn = migrated ? p.getStringSet("app_tor_on", new HashSet<>()) : null;
+            java.util.Set<String> vpnOn = migrated ? p.getStringSet("app_vpn_on", new HashSet<>()) : null;
             java.util.Set<String> al = p.getStringSet("allow_when_blocked_apps", new HashSet<>());
             synchronized (UID_PKG) {
                 cachedBlocked = bl;
                 cachedDnsOn = dnsOn;
+                cachedTorOn = torOn;
+                cachedVpnOn = vpnOn;
                 cachedAllowBlocked = al != null ? al : new HashSet<>();
                 cachedGlobalBlock = p.getBoolean("global_block", false);
+                cachedGhost = p.getBoolean("ghost_mode", false);
             }
         } catch (Exception ignored) {
         }
