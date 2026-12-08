@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
     private TextView logView;
     private LinearLayout connList;
     private String activeConnFilter = "all";
+    private String activeDirFilter = "all";
+    private Button[] dirFilterBtns;
     private Button[] connFilterBtns;
     private final java.util.ArrayList<String> lastConnLines = new ArrayList<>();
     private final java.util.ArrayList<String> lastConnPkgs = new ArrayList<>();
@@ -122,7 +124,6 @@ public class MainActivity extends Activity {
     private boolean monitorUserStopped = false;
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable pendingTunnelRestart = null;
-    private Switch monitorToggleRef;
     private String activeChannel = "none"; // none | wireguard | tor | plain
     private final List<String> logLines = new ArrayList<>();
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
@@ -262,9 +263,10 @@ public class MainActivity extends Activity {
         ksSwitch.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean("killswitch", checked).apply();
             addLog("Kill switch " + (checked ? "açık" : "kapalı"));
+            scheduleTunnelRestartForExclusions("Kill switch");
         });
         ksRow.addView(ksSwitch);
-        TextView ksNote = text("VPN düşünce bağlantıyı keser (Faz 5)", 11, false, C_DIM);
+        TextView ksNote = text("Tünel kesintisinde trafik sızmaz", 11, false, C_DIM);
         genelCard.addView(ksNote);
         Button vpnSettingsBtn = accentButton("Android VPN ayarları");
         vpnSettingsBtn.setLayoutParams(topMargin(vpnSettingsBtn.getLayoutParams(), 8));
@@ -282,6 +284,7 @@ public class MainActivity extends Activity {
         v6Switch.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean("ipv6", checked).apply();
             addLog("IPv6 " + (checked ? "açık" : "kapalı"));
+            scheduleTunnelRestartForExclusions("IPv6");
         });
         v6Row.addView(v6Switch);
 
@@ -310,6 +313,7 @@ public class MainActivity extends Activity {
                 setStatus(getString(R.string.status_stopped), "");
                 addLog("Trafik durdurma kapatıldı");
                 refreshToggles();
+                mainHandler.postDelayed(this::maybeStartMonitor, 1500);
             }
         });
         gbRow.addView(gbSwitch);
@@ -318,7 +322,7 @@ public class MainActivity extends Activity {
         // DNS kartı (Faz 3)
         LinearLayout dnsCard = card(pageChannels);
         dnsCard.addView(text("DNS (DNSCrypt)", 14, true, C_TEXT));
-        dnsCard.addView(text("Tor kanalında şifreli DNS (DNSCrypt) + engel listesi.", 12, false, C_DIM));
+        dnsCard.addView(text("Şifreli DNS (DNSCrypt) + engel listesi — Tor ve izleme modunda.", 12, false, C_DIM));
         Spinner blocklistSpinner = new Spinner(this);
         blocklistSpinner.setBackground(roundedBg(C_STOP, 8));
         String[] blLabels = {"Kapalı", "Reklam", "Reklam + İzleyiciler", "Kapsamlı"};
@@ -349,7 +353,14 @@ public class MainActivity extends Activity {
         }
         blocklistSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                prefs.edit().putString("dns_blocklist", blValues[position]).apply();
+                String prev = prefs.getString("dns_blocklist", "ads");
+                if ("news".equals(prev) || "gambling".equals(prev) || "porn".equals(prev)) prev = "pro";
+                if (prev == null) prev = "ads";
+                if (!blValues[position].equals(prev)) {
+                    prefs.edit().putString("dns_blocklist", blValues[position]).apply();
+                    addLog("Engel listesi: " + blLabels[position]);
+                    reloadBlocklistLive();
+                }
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
@@ -430,6 +441,7 @@ public class MainActivity extends Activity {
         strictSwitch.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean("tor_strict", checked).apply();
             addLog("Strict Nodes " + (checked ? "açık" : "kapalı"));
+            scheduleTorRestartIfActive("Strict Nodes");
         });
         strictRow.addView(strictSwitch);
         // I2P kartı (Faz 4)
@@ -520,24 +532,36 @@ public class MainActivity extends Activity {
         connList.addView(text("Henüz bağlantı yok — kanalı başlatınca burada görünecek.", 12, false, C_DIM));
         TextView connHint = text("İpucu: Bir bağlantıya dokun → engelle / izin ver seçenekleri açılır.", 11, false, C_DIM);
         connCard.addView(withTopMargin(connHint, 4));
-        LinearLayout monitorRow = row(connCard, 6);
-        TextView monitorLabel = text("Kanal kapalıyken de izle", 13, false, C_TEXT);
-        monitorLabel.setLayoutParams(weightParams(monitorLabel));
-        monitorRow.addView(monitorLabel);
-        Switch monitorToggle = new Switch(this);
-        monitorToggleRef = monitorToggle;
-        monitorToggle.setChecked(prefs.getBoolean("monitor_always", true));
-        monitorToggle.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
-        monitorToggle.setOnCheckedChangeListener((bv, checked) -> {
-            prefs.edit().putBoolean("monitor_always", checked).apply();
-            if (checked) {
-                monitorUserStopped = false;
-                maybeStartMonitor();
-            } else if ("plain".equals(activeChannel)) {
-                stopVpn();
-            }
-        });
-        monitorRow.addView(monitorToggle);
+        LinearLayout dirRow = new LinearLayout(this);
+        dirRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        drLp.topMargin = dp(8);
+        dirRow.setLayoutParams(drLp);
+        connCard.addView(dirRow);
+        String[] dirLabels = {"Tümü", "Giden", "Gelen"};
+        String[] dirKeys = {"all", "out", "in"};
+        dirFilterBtns = new Button[3];
+        for (int di = 0; di < dirLabels.length; di++) {
+            Button dchip = new Button(this);
+            dchip.setText(dirLabels[di]);
+            dchip.setAllCaps(false);
+            dchip.setTextColor(Color.WHITE);
+            dchip.setTextSize(11);
+            dchip.setAutoSizeTextTypeWithDefaults(android.widget.TextView.AUTO_SIZE_TEXT_TYPE_UNIFORM);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (di > 0) dlp.leftMargin = dp(6);
+            dchip.setLayoutParams(dlp);
+            final String dKey = dirKeys[di];
+            dchip.setOnClickListener(v -> {
+                activeDirFilter = dKey;
+                styleDirFilters();
+                renderConnList();
+            });
+            dirRow.addView(dchip);
+            dirFilterBtns[di] = dchip;
+        }
+        styleDirFilters();
         connCard.addView(connList);
         pageLog.addView(sectionLabel("Günlük"));
         LinearLayout logToggleRow = row(pageLog, 8);
@@ -838,6 +862,11 @@ public class MainActivity extends Activity {
                     if (profileView != null) profileView.setText("Profil: " + chosen.getName());
                     setStatus(getString(R.string.status_stopped), "Profil hazır: " + chosen.getName());
                     addLog("Profil seçildi: " + chosen.getName());
+                    if ("wireguard".equals(activeChannel)) {
+                        try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
+                        doStartWireGuard();
+                        addLog("WireGuard yeni profille yeniden başlatıldı");
+                    }
                     dialog.dismiss();
                 })
                 .setNegativeButton("İptal", null)
@@ -869,6 +898,7 @@ public class MainActivity extends Activity {
         sw.setOnCheckedChangeListener((b, checked) -> {
             prefs.edit().putBoolean(enabledKey, checked).apply();
             addLog(title + " " + (checked ? "açık" : "kapalı"));
+            scheduleTorRestartIfActive(title);
         });
         rowLayout.addView(sw);
         rowLayout.setOnClickListener(v -> showCountryPickerDialog(title, listKey, valueView));
@@ -910,6 +940,7 @@ public class MainActivity extends Activity {
                     prefs.edit().putStringSet(prefKey, temp).apply();
                     if (valueView != null) valueView.setText(formatCountrySummary(temp));
                     addLog(title + " güncellendi: " + temp.size() + " ülke");
+                    scheduleTorRestartIfActive(title);
                 })
                 .setNegativeButton("İptal", null)
                 .show();
@@ -984,20 +1015,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void styleDirFilters() {
+        if (dirFilterBtns == null) return;
+        String[] keys = {"all", "out", "in"};
+        for (int i = 0; i < dirFilterBtns.length && i < keys.length; i++) {
+            Button btn = dirFilterBtns[i];
+            if (btn == null) continue;
+            boolean sel = keys[i].equals(activeDirFilter);
+            btn.setBackground(roundedBg(sel ? C_ACCENT : C_STOP, 8));
+            btn.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+    }
+
     private boolean matchesConnFilter(int idx) {
         String filter = activeConnFilter != null ? activeConnFilter : "all";
         if ("all".equals(filter)) return true;
         String line = idx < lastConnLines.size() ? lastConnLines.get(idx) : "";
         String pkg = idx < lastConnPkgs.size() ? lastConnPkgs.get(idx) : "";
         String dest = idx < lastConnDests.size() ? lastConnDests.get(idx) : "";
+        String dirF = activeDirFilter != null ? activeDirFilter : "all";
+        if (!"all".equals(dirF)) {
+            boolean isOut = line.contains(" giden \u2192");
+            boolean isIn = line.contains(" gelen \u2192");
+            if ("out".equals(dirF) && !isOut) return false;
+            if ("in".equals(dirF) && !isIn) return false;
+        }
         switch (filter) {
             case "blocked":
                 return line.startsWith("⛔");
             case "allowed":
-                if (pkg == null || pkg.isEmpty()) return false;
-                boolean allow = prefs.getStringSet("allow_when_blocked_apps", new HashSet<>()).contains(pkg);
-                boolean direct = prefs.getStringSet("excluded_apps", new HashSet<>()).contains(pkg);
-                return allow || direct;
+                // Izinli = engellenmeyen her baglanti (Direkt/Tunel fark etmez)
+                return !line.startsWith("\u26d4");
             case "ads":
                 return isAdOrTrackerDest(dest);
             default:
@@ -1059,6 +1107,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Alan adı engeli değişince proxy kümesini canlı yeniler (tünel kesilmez). */
+    private void reloadBlocklistLive() {
+        if ("none".equals(activeChannel)) return;
+        Intent i = new Intent(this, PerdeVpnService.class);
+        i.setAction("com.prt.perde.RELOAD_BLOCKLIST");
+        startService(i);
+    }
+
     private void showConnectionActions(String pkg, String dest) {
         java.util.List<String> labels = new ArrayList<>();
         java.util.List<Runnable> actions = new ArrayList<>();
@@ -1113,7 +1169,8 @@ public class MainActivity extends Activity {
                     Set<String> c2 = new HashSet<>(prefs.getStringSet("custom_blocked_domains", new HashSet<>()));
                     c2.remove(fDom);
                     prefs.edit().putStringSet("custom_blocked_domains", c2).apply();
-                    addLog(fDom + " engeli kaldırıldı (Tor yeniden başlayınca etki eder)");
+                    addLog(fDom + " engeli kaldırıldı");
+                    reloadBlocklistLive();
                 });
             } else {
                 labels.add("Bu alan adını engelle (" + dom + ")");
@@ -1121,7 +1178,8 @@ public class MainActivity extends Activity {
                     Set<String> c2 = new HashSet<>(prefs.getStringSet("custom_blocked_domains", new HashSet<>()));
                     c2.add(fDom);
                     prefs.edit().putStringSet("custom_blocked_domains", c2).apply();
-                    addLog(fDom + " engellendi (Tor yeniden başlayınca etki eder)");
+                    addLog(fDom + " engellendi");
+                    reloadBlocklistLive();
                 });
             }
         }
@@ -1371,6 +1429,19 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Tor ayarı değişince Tor aktifse yeniler (yapılandırma açılışta yazılır). */
+    private void scheduleTorRestartIfActive(String reason) {
+        if (!"tor".equals(activeChannel)) return;
+        if (pendingTunnelRestart != null) mainHandler.removeCallbacks(pendingTunnelRestart);
+        pendingTunnelRestart = () -> {
+            Intent i = new Intent(this, PerdeVpnService.class);
+            i.setAction("com.prt.perde.START_TOR");
+            startService(i);
+            addLog("Tor ayarları uygulandı (" + reason + "), Tor yenileniyor…");
+        };
+        mainHandler.postDelayed(pendingTunnelRestart, 800);
+    }
+
     /** Direkt listesi degisince aktif tuneli (Tor/izleme/karadelik) yeniler. */
     private void scheduleTunnelRestartForExclusions(String reason) {
         String ch = activeChannel;
@@ -1444,6 +1515,11 @@ public class MainActivity extends Activity {
         if (profileView != null) profileView.setText("Profil: " + label);
         setStatus(getString(R.string.status_stopped), "Profil hazır: " + label);
         addLog("Profil hazır: " + label);
+        if ("wireguard".equals(activeChannel)) {
+            try { WireGuardChannel.stop(this); } catch (Exception ignored) { }
+            doStartWireGuard();
+            addLog("WireGuard yeni profille yeniden başlatıldı");
+        }
     }
 
     private void showManualAddDialog(String initialContent, String initialName) {

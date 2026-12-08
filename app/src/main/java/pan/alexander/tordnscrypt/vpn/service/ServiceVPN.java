@@ -203,6 +203,23 @@ public class ServiceVPN extends VpnService {
         }
     }
 
+    /** DNS engeli mi? (InviZible ConnectionRecordsConverter olcutleri) */
+    private boolean isDnsBlocked(ResourceRecord rr) {
+        if (rr == null) return true;
+        String res = rr.Resource != null ? rr.Resource.trim() : "";
+        String hinfo = rr.HInfo != null ? rr.HInfo : "";
+        String cname = rr.CName != null ? rr.CName.trim() : "";
+        String qname = rr.QName != null ? rr.QName.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (rr.Rcode != 0) return true;
+        if (res.equals("0.0.0.0") || res.equals("127.0.0.1") || res.equals("::") || res.equals("::1")) return true;
+        String low = (hinfo + " " + res).toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("dnscrypt")) return true;
+        if (res.isEmpty() && cname.isEmpty()
+                && !qname.endsWith(".arpa") && !qname.endsWith(".in-addr.arpa")
+                && !qname.endsWith(".ip6.arpa")) return true;
+        return false;
+    }
+
     /** Native kodundan çağrılabilir callback (DNS çözüm kaydı). */
     public void dnsResolved(ResourceRecord rr) {
         if (rr == null) return;
@@ -220,7 +237,7 @@ public class ServiceVPN extends VpnService {
                     c.daddr = rr.Resource;
                     c.dport = 53;
                     c.protocol = 17;
-                    c.dir = rr.Rcode != 0 ? "dnsb" : "dns";
+                    c.dir = isDnsBlocked(rr) ? "dnsb" : "dns";
                     c.query = rr.QName;
                     CONNS.put(key, c);
                     while (CONNS.size() > 200) {
@@ -231,7 +248,7 @@ public class ServiceVPN extends VpnService {
                 }
                 c.packets++;
                 c.lastSeen = now;
-                c.dir = rr.Rcode != 0 ? "dnsb" : "dns";
+                c.dir = isDnsBlocked(rr) ? "dnsb" : "dns";
             }
             maybeBroadcastConnections();
         } catch (Exception ignored) {
@@ -263,6 +280,32 @@ public class ServiceVPN extends VpnService {
         } catch (Exception e) {
             return android.os.Process.INVALID_UID;
         }
+    }
+
+    /** DNS engel proxy'sinden: engellenen alan adını kırmızı DNS kaydi olarak ekler. */
+    public void registerBlockedDns(String qname) {
+        if (qname == null || qname.isEmpty()) return;
+        String key = "DNS|" + qname + "|0.0.0.0";
+        synchronized (CONNS) {
+            Conn c = CONNS.get(key);
+            if (c == null) {
+                c = new Conn();
+                c.uid = -1;
+                c.daddr = "0.0.0.0";
+                c.dport = 53;
+                c.protocol = 17;
+                c.dir = "dnsb";
+                c.query = qname;
+                CONNS.put(key, c);
+                while (CONNS.size() > 200) {
+                    java.util.Iterator<Conn> it = CONNS.values().iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); }
+                }
+            }
+            c.dir = "dnsb";
+            c.lastSeen = System.currentTimeMillis();
+        }
+        maybeBroadcastConnections();
     }
 
     /** Native kodundan çağrılabilir callback (kullanım sayacı). */

@@ -59,6 +59,10 @@ public class PerdeVpnService extends VpnService {
     // Faz 3: DNSCrypt + engelli uygulamalar + baglanti bildirimleri
     private static final int DNSCRYPT_PORT = 5354;
     private Process dnscryptProcess = null;
+    private static final int BLOCK_PROXY_PORT = 5355;
+    private java.net.DatagramSocket blockProxySocket = null;
+    private volatile boolean blockProxyRun = false;
+    private volatile int activeDnsPort = DNSCRYPT_PORT;
     // Ekran/widget senkronu icin son durum (aktivite onCreate'de okur)
     public static volatile String currentChannelState = "none";
     public static volatile String currentStatusText = "";
@@ -108,6 +112,22 @@ public class PerdeVpnService extends VpnService {
         } else if ("com.prt.perde.BLOCK_ALL".equals(action)) {
             // Tum trafigi durdur: paket iletimi olmayan kara delik tunel
             startBlackholeTunnel();
+        } else if ("com.prt.perde.RELOAD_BLOCKLIST".equals(action)) {
+            // Alan adi engeli eklendi/kaldirildi: listeyi + proxy kumelerini canli yenile
+            new Thread(() -> {
+                try {
+                    SharedPreferences pp = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+                    String bl = pp.getString("dns_blocklist", "ads");
+                    if (bl != null && !"off".equals(bl)) {
+                        File dir = new File(getFilesDir(), "dnscrypt");
+                        if (!dir.exists()) dir.mkdirs();
+                        generateBlockedNames(dir, bl);
+                        startDnsBlockProxy();
+                    } else {
+                        stopDnsBlockProxy();
+                    }
+                } catch (Exception ignored) { }
+            }, "PerdeReloadBlock").start();
         } else if ("com.prt.perde.START_MONITOR".equals(action)) {
             new Thread(this::startMonitorTunnel, "PerdeMonitor").start();
         } else if ("com.prt.perde.START_TOR".equals(action)) {
@@ -235,6 +255,7 @@ public class PerdeVpnService extends VpnService {
         builder.addAddress("10.2.0.2", 32);
         builder.addRoute("0.0.0.0", 0);
         builder.addDnsServer("1.1.1.1");
+        applyKillSwitch(builder);
         applyOptionalIpv6(builder);
         applyExcludedApps(builder);
         // Kendi soketlerimiz (native direkt iletim) tunelden disari cikmali;
@@ -261,7 +282,8 @@ public class PerdeVpnService extends VpnService {
             // DNSCrypt açıksa DNS sorguları yerel 5354'e gider (engel listeleri uygulanır).
             final boolean fDnsOk = dnsOk;
             if (fDnsOk) {
-                try { nativeVPN.jni_socks5_for_tor("", 0, "", "", false, DNSCRYPT_PORT); } catch (Throwable ignored) { }
+                int monDnsPort = startDnsBlockProxy() ? BLOCK_PROXY_PORT : DNSCRYPT_PORT;
+                try { nativeVPN.jni_socks5_for_tor("", 0, "", "", false, monDnsPort); } catch (Throwable ignored) { }
             }
             final int tunFd = tunnel.getFd();
             final long ctx = nativeContext;
@@ -384,7 +406,7 @@ public class PerdeVpnService extends VpnService {
 
         // DNSCrypt: Tor SOCKS hazir; sifreli DNS + engel listeleri (varsa)
         boolean dnsCryptOk = startDnsCrypt(true);
-        int dnsJniPort = dnsCryptOk ? DNSCRYPT_PORT : TOR_DNS_PORT;
+        int dnsJniPort = dnsCryptOk ? (startDnsBlockProxy() ? BLOCK_PROXY_PORT : DNSCRYPT_PORT) : TOR_DNS_PORT;
 
         // ---- 4. VPN tüneli ----
         Builder builder = new Builder();
@@ -392,6 +414,7 @@ public class PerdeVpnService extends VpnService {
         builder.addAddress("10.1.10.1", 32);      // VPN4 (InviZible tarzı)
         builder.addRoute("0.0.0.0", 0);           // tüm trafik
         builder.addDnsServer("1.1.1.1");          // DNS; libinvizible port53→Tor DNS (fwd53)
+        applyKillSwitch(builder);
         applyOptionalIpv6(builder);
         // Tor'un kendi trafiğini VPN'den dışla (routing loop engeli)
         try {
@@ -574,6 +597,15 @@ public class PerdeVpnService extends VpnService {
         sb.append("\n");
     }
 
+    /** Kill switch: tünel kurulumu sırasında trafik sızdırmayı engeller. */
+    private void applyKillSwitch(Builder builder) {
+        try {
+            boolean ks = getSharedPreferences("perde_prefs", MODE_PRIVATE).getBoolean("killswitch", false);
+            builder.setBlocking(ks);
+        } catch (Exception ignored) {
+        }
+    }
+
     /** IPv6 tercihi aciksa tun adresi/rotasi ekler (varsayilan kapali). */
     private void applyOptionalIpv6(Builder builder) {
         try {
@@ -707,7 +739,185 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
+    /** Engellenen alan adlarina aninda 0.0.0.0 donen + kayda dusen DNS proxy.
+     *  Diger sorgular DNSCrypt'e (5354) iletilir. Basariliysa true. */
+    private boolean startDnsBlockProxy() {
+        stopDnsBlockProxy();
+        try {
+            File f = new File(new File(getFilesDir(), "dnscrypt"), "blocked-names.txt");
+            if (!f.exists()) return false;
+            final java.util.HashSet<String> blocked = new java.util.HashSet<>();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(f), StandardCharsets.UTF_8))) {
+                String ln;
+                while ((ln = br.readLine()) != null) {
+                    String t = ln.trim().toLowerCase(Locale.ROOT);
+                    if (!t.isEmpty()) blocked.add(t);
+                }
+            }
+            if (blocked.isEmpty()) return false;
+            final java.net.DatagramSocket sock = new java.net.DatagramSocket(null);
+            sock.bind(new java.net.InetSocketAddress(java.net.InetAddress.getByName(LOOPBACK), BLOCK_PROXY_PORT));
+            blockProxySocket = sock;
+            blockProxyRun = true;
+            activeDnsPort = BLOCK_PROXY_PORT;
+            Thread t = new Thread(() -> {
+                byte[] buf = new byte[4096];
+                while (blockProxyRun) {
+                    try {
+                        java.net.DatagramPacket pkt = new java.net.DatagramPacket(buf, buf.length);
+                        sock.receive(pkt);
+                        final byte[] data = java.util.Arrays.copyOf(pkt.getData(), pkt.getLength());
+                        final java.net.InetAddress from = pkt.getAddress();
+                        final int fromPort = pkt.getPort();
+                        new Thread(() -> handleBlockProxyQuery(sock, data, from, fromPort, blocked), "PerdeDnsProxy").start();
+                    } catch (Exception e) {
+                        if (!blockProxyRun) break;
+                    }
+                }
+            }, "PerdeDnsProxyLoop");
+            t.setDaemon(true);
+            t.start();
+            Log.i(TAG, "DNS engel proxy hazır: " + blocked.size() + " kayit");
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "DNS engel proxy baslatilamadi", e);
+            return false;
+        }
+    }
+
+    private void handleBlockProxyQuery(java.net.DatagramSocket sock, byte[] data,
+                                       java.net.InetAddress from, int fromPort,
+                                       java.util.HashSet<String> blocked) {
+        try {
+            if (data.length < 12) return;
+            String qname = parseDnsQName(data);
+            if (qname == null) return;
+            int qtype = qnameQType(data);
+            String match = null;
+            String cand = qname;
+            while (cand.contains(".")) {
+                if (blocked.contains(cand)) { match = cand; break; }
+                int dot = cand.indexOf('.');
+                cand = cand.substring(dot + 1);
+            }
+            if (match != null) {
+                try {
+                    if (nativeVPN != null) nativeVPN.registerBlockedDns(qname);
+                } catch (Exception ignored) {
+                }
+                byte[] resp = buildSinkholeResponse(data, qtype);
+                if (resp != null) {
+                    sock.send(new java.net.DatagramPacket(resp, resp.length, from, fromPort));
+                }
+                return;
+            }
+            // Engel yok: DNSCrypt'e ilet
+            try (java.net.DatagramSocket up = new java.net.DatagramSocket()) {
+                up.setSoTimeout(6000);
+                up.send(new java.net.DatagramPacket(data, data.length,
+                        java.net.InetAddress.getByName(LOOPBACK), DNSCRYPT_PORT));
+                byte[] rbuf = new byte[4096];
+                java.net.DatagramPacket rp = new java.net.DatagramPacket(rbuf, rbuf.length);
+                up.receive(rp);
+                sock.send(new java.net.DatagramPacket(rp.getData(), rp.getLength(), from, fromPort));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String parseDnsQName(byte[] d) {
+        try {
+            if (d.length < 13) return null;
+            StringBuilder sb = new StringBuilder();
+            int i = 12;
+            while (i < d.length) {
+                int len = d[i] & 0xFF;
+                if (len == 0) break;
+                if ((len & 0xC0) != 0) return null;
+                i++;
+                if (i + len > d.length) return null;
+                if (sb.length() > 0) sb.append('.');
+                sb.append(new String(d, i, len, StandardCharsets.UTF_8));
+                i += len;
+            }
+            String s = sb.toString().toLowerCase(Locale.ROOT);
+            return s.isEmpty() ? null : s;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private int qnameQType(byte[] d) {
+        try {
+            int i = 12;
+            while (i < d.length) {
+                int len = d[i] & 0xFF;
+                if (len == 0) break;
+                i += 1 + len;
+            }
+            i++;
+            if (i + 2 > d.length) return 1;
+            return ((d[i] & 0xFF) << 8) | (d[i + 1] & 0xFF);
+        } catch (Exception e) {
+            return 1;
+        }
+    }
+
+    private byte[] buildSinkholeResponse(byte[] q, int qtype) {
+        try {
+            int qend = 12;
+            while (qend < q.length) {
+                int len = q[qend] & 0xFF;
+                if (len == 0) { qend++; break; }
+                qend += 1 + len;
+            }
+            qend += 4;
+            if (qend > q.length) return null;
+            boolean isA = qtype == 1;
+            boolean isAAAA = qtype == 28;
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            out.write(q[0]); out.write(q[1]);
+            int flags = isA || isAAAA ? 0x8180 : 0x8105;
+            out.write((flags >> 8) & 0xFF); out.write(flags & 0xFF);
+            out.write(0); out.write(1);
+            int an = (isA || isAAAA) ? 1 : 0;
+            out.write((an >> 8) & 0xFF); out.write(an & 0xFF);
+            out.write(0); out.write(0);
+            out.write(0); out.write(0);
+            out.write(q, 12, qend - 12);
+            if (an == 1) {
+                out.write(0xC0); out.write(0x0C);
+                out.write((qtype >> 8) & 0xFF); out.write(qtype & 0xFF);
+                out.write(0); out.write(1);
+                out.write(0); out.write(0); out.write(0); out.write(60);
+                if (isA) {
+                    out.write(0); out.write(4);
+                    out.write(0); out.write(0); out.write(0); out.write(0);
+                } else {
+                    out.write(0); out.write(16);
+                    for (int i = 0; i < 16; i++) out.write(0);
+                }
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void stopDnsBlockProxy() {
+        blockProxyRun = false;
+        try {
+            if (blockProxySocket != null) {
+                blockProxySocket.close();
+                blockProxySocket = null;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void stopDnsCrypt() {
+        stopDnsBlockProxy();
         if (dnscryptProcess != null) {
             try { dnscryptProcess.destroy(); } catch (Exception ignored) { }
             try { dnscryptProcess.destroyForcibly(); } catch (Exception ignored) { }
