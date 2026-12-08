@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
 
     private final HashMap<String, RowViews> rowViews = new HashMap<>();
     private Button wgToggleBtn;
+    private TextView[] headerIconViews;
     private Button torToggleBtn;
     private LinearLayout appsList;
 
@@ -566,15 +567,19 @@ public class MainActivity extends Activity {
         appsCard.addView(searchField);
 
         LinearLayout bulkRow = row(appsCard, 10);
-        Button bulkTunnel = accentButton("Tümünü aç");
-        bulkTunnel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
-        bulkTunnel.setOnClickListener(v -> applyBulkMode(0));
-        bulkRow.addView(bulkTunnel);
-        Button bulkDirect = accentButton("Tümünü engelle");
-        bulkDirect.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
-        ((LinearLayout.LayoutParams) bulkDirect.getLayoutParams()).leftMargin = dp(8);
-        bulkDirect.setOnClickListener(v -> applyBulkMode(1));
-        bulkRow.addView(bulkDirect);
+        TextView bulkLabel = text("Tümü:", 13, true, C_TEXT);
+        bulkRow.addView(bulkLabel);
+        headerIconViews = new TextView[APP_ICONS.length];
+        for (int hi = 0; hi < APP_ICONS.length; hi++) {
+            TextView hiv = text(APP_ICONS[hi], 16, false, C_TEXT);
+            hiv.setPadding(dp(5), dp(4), dp(5), dp(4));
+            hiv.setMinimumWidth(dp(36));
+            hiv.setGravity(android.view.Gravity.CENTER);
+            final int hIdx = hi;
+            hiv.setOnClickListener(v -> toggleAllIcon(hIdx));
+            bulkRow.addView(hiv);
+            headerIconViews[hi] = hiv;
+        }
 
         ScrollView appsScroll = new ScrollView(this);
         appsScroll.setLayoutParams(topMargin(appsScroll.getLayoutParams(), 10));
@@ -1608,6 +1613,7 @@ public class MainActivity extends Activity {
         if (apps.isEmpty()) {
             appsList.addView(text("Uygulama bulunamadı", 13, false, C_DIM));
         }
+        styleHeaderIcons();
     }
 
     private boolean iconOff(String key, String pkg) {
@@ -1673,6 +1679,68 @@ public class MainActivity extends Activity {
     private void restartWireGuardLive(String reason) {
         doStartWireGuard();
         addLog("WireGuard yenilendi (" + reason + ")");
+    }
+
+    private void styleHeaderIcons() {
+        if (headerIconViews == null || lastApps == null || lastApps.isEmpty()) return;
+        for (int i = 0; i < headerIconViews.length && i < APP_ICON_KEYS.length; i++) {
+            TextView iv = headerIconViews[i];
+            if (iv == null) continue;
+            String key = APP_ICON_KEYS[i];
+            int onCount = 0;
+            for (ApplicationInfo ai : lastApps) {
+                if (iconOn(key, ai.packageName)) onCount++;
+            }
+            float alpha = onCount == lastApps.size() ? 1f : (onCount == 0 ? 0.35f : 0.65f);
+            iv.setAlpha(alpha);
+            iv.setBackground(onCount == lastApps.size() ? roundedBg(C_ACCENT, 10) : null);
+        }
+    }
+
+    /** Baslik simgesi: boyutu tum uygulamalar icin tersine cevirir. */
+    private void toggleAllIcon(int idx) {
+        if (idx < 0 || idx >= APP_ICON_KEYS.length) return;
+        String key = APP_ICON_KEYS[idx];
+        boolean allOn = true;
+        for (ApplicationInfo ai : lastApps) {
+            if (!iconOn(key, ai.packageName)) { allOn = false; break; }
+        }
+        boolean targetOn = !allOn;
+        for (ApplicationInfo ai : lastApps) {
+            boolean present;
+            if ("app_net_off".equals(key)) {
+                present = !targetOn;
+            } else {
+                present = targetOn;
+            }
+            setMembership(key, ai.packageName, present);
+        }
+        if (idx == 1 && targetOn) {
+            for (ApplicationInfo ai : lastApps) setMembership("app_mobile_only", ai.packageName, false);
+        }
+        if (idx == 2 && targetOn) {
+            for (ApplicationInfo ai : lastApps) setMembership("app_wifi_only", ai.packageName, false);
+        }
+        populateApps(lastApps);
+        addLog("Tümü: " + APP_ICON_NAMES[idx] + " " + (targetOn ? "açık" : "kapalı"));
+        switch (idx) {
+            case 0:
+            case 1:
+            case 2:
+                reloadAppRulesLive();
+                break;
+            case 3:
+                break;
+            case 4:
+                reloadAppRulesLive();
+                if ("wireguard".equals(activeChannel)) restartWireGuardLive("toplu");
+                break;
+            case 5:
+                scheduleTorRestartIfActive("toplu");
+                break;
+            default:
+                break;
+        }
     }
 
     /** Simge dokunmasi: durumu tersine cevirir, etkisini canli uygular. */
