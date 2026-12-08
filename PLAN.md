@@ -133,3 +133,33 @@ mobilde birebir uygulanamaz. Mobil Perde'nin modeli:
 - Emülatör sadece arayüz/iskele testleri için; VPN testleri gerçek cihazda.
 - Her fazda: bağlantı, çıkış IP'si (BrowserLeaks/torproject), DNS ve
   (varsa) reklam engeli testleri kayıtlara geçirilir.
+
+---
+
+## 9. Nihai durum (08.12.2026)
+
+**Tamamlananlar:**
+- ✅ **Çift kanal** — Android'de tek VpnService sınırı, root + `fwmark` ile aşıldı:
+  🧅 Tor işaretli uygulamalar Tor SOCKS'dan, 🛡️ VPN işaretliler kernel
+  WireGuard'dan (`perdewg` arayüzü, `wgctrl` tabanlı `wghelper`),
+  ikisi de işaretli değilse direkt. Tor kanalı ayakta + WG aynı anda ayakta.
+- ✅ **Ghost Mode** — istisnasız tüm veri userspace WireGuard → Tor
+  (Tor `Socks5Proxy`), kayıt tutulmaz, açılışta root + Ghost izni sorulur,
+  24 saat varsayılan otomatik reboot (kilit açılınca sayaç sıfırlanır).
+- ✅ **AFWall tarzı simge sistemi** — her uygulama satırı ve başlıkta 7 simge:
+  🌐 Ağ · 🛜 WiFi · 📱 Mobil · 🔒 DNSCrypt · 🛡️ VPN · 🧅 Tor · 🧄 I2P.
+  Başlıktaki simgeye dokunmak tüm uygulamalara uygular.
+- ✅ **Kanal düğmeleri kaldırıldı** — simge seçimi kanalı otomatik açıyor.
+- ✅ **HaGeZi + özel DNS engel proxy'si (5355)**, DoH/DoT baypas engeli,
+  kırmızı ⛔ engelli bağlantı satırları, canlı widget'lar.
+- ✅ **Root kuralları** — ağ/WiFi/mobil iptables, doğrulandı.
+
+**Kalan / sonraki oturum:**
+- ⏳ **I2P binary'si** — 🧄 simgesi ve `.i2p` yönlendirme (SOCKS :4447)
+  hazır; i2pd Android NDK derlemesi sunucu yeniden başlatmasında kayboldu.
+  Yeniden derlenip `assets/i2pd` olarak gömülmeli; o zaman kanal gerçekten
+  çalışır (şimdilik simge seçiliyse i2pd yok uyarısı düşer).
+- ⏳ **Play yayını** — kapalı kaynak sürüm ve çift lisans (GPL + ticari)
+  dosyaları hazır; 25$ geliştirici hesabı/testçi aşaması bekleniyor.
+
+**Not:** Tüm değişiklikler yerel git'te (`cfe28bf` başı), GitHub'a push YOK.
