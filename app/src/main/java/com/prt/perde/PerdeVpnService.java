@@ -19,6 +19,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -62,6 +64,7 @@ public class PerdeVpnService extends VpnService {
     public static volatile String currentStatusText = "";
     public static volatile String currentDnsText = "";
 
+    private static volatile boolean geoFetchRunning = false;
     private volatile boolean stopping = false;
     private volatile boolean connected = false;
     private final List<Integer> appliedBlockedUids = new ArrayList<>();
@@ -742,6 +745,38 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
+    /** Çıkış IP/ülke/şehir bilgisini arka planda çekip widget'a yazar. */
+    public static void refreshExitGeo(android.content.Context ctx, String expectedChannel) {
+        if (geoFetchRunning) return;
+        geoFetchRunning = true;
+        final android.content.Context appCtx = ctx.getApplicationContext();
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL("http://ip-api.com/json/?fields=status,country,countryCode,city,query").openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                c.setRequestProperty("User-Agent", "Perde-Mobile");
+                String body = new String(c.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                c.disconnect();
+                org.json.JSONObject o = new org.json.JSONObject(body);
+                if (!"success".equals(o.optString("status"))) return;
+                String cur = appCtx.getSharedPreferences("perde_prefs", android.content.Context.MODE_PRIVATE)
+                        .getString("widget_channel", "none");
+                if (expectedChannel != null && !expectedChannel.equals(cur)) return;
+                appCtx.getSharedPreferences("perde_prefs", android.content.Context.MODE_PRIVATE).edit()
+                        .putString("widget_exit_ip", o.optString("query"))
+                        .putString("widget_exit_country", o.optString("country"))
+                        .putString("widget_exit_city", o.optString("city"))
+                        .putString("widget_exit_cc", o.optString("countryCode"))
+                        .apply();
+                PerdeStatusWidgetProvider.updateAll(appCtx);
+            } catch (Exception ignored) {
+            } finally {
+                geoFetchRunning = false;
+            }
+        }, "PerdeGeo").start();
+    }
+
     /** Tünel durumu değişince activity'e broadcast gönder */
     private Notification buildStatusNotification(String status) {
         Intent stopIntent = new Intent(this, PerdeVpnService.class);
@@ -781,7 +816,19 @@ public class PerdeVpnService extends VpnService {
             } else if (nm != null) {
                 nm.notify(78, buildStatusNotification(status));
             }
+            boolean dnsActive = dns != null && dns.contains("DNSCrypt");
+            boolean clearGeo = "none".equals(ch) || "blockall".equals(ch);
+            SharedPreferences.Editor ed2 = p.edit().putBoolean("widget_dns", dnsActive);
+            if (clearGeo) {
+                ed2.putString("widget_exit_ip", "").putString("widget_exit_country", "")
+                        .putString("widget_exit_city", "").putString("widget_exit_cc", "");
+            }
+            ed2.apply();
             PerdeWidgetProvider.updateAll(this);
+            PerdeStatusWidgetProvider.updateAll(this);
+            if (!clearGeo && !"wireguard".equals(ch)) {
+                refreshExitGeo(this, ch);
+            }
         } catch (Exception ignored) {
         }
         Intent intent = new Intent("com.prt.perde.TUNNEL_STATUS");

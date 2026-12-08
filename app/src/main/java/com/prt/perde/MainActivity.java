@@ -1679,9 +1679,14 @@ public class MainActivity extends Activity {
             PerdeVpnService.currentChannelState = "wireguard";
             PerdeVpnService.currentStatusText = getString(R.string.status_connected, "WireGuard");
             PerdeVpnService.currentDnsText = "";
-            prefs.edit().putString("widget_channel", "wireguard").putString("last_channel", "wireguard").apply();
+            prefs.edit().putString("widget_channel", "wireguard").putString("last_channel", "wireguard")
+                    .putBoolean("widget_dns", false)
+                    .putString("widget_exit_ip", "").putString("widget_exit_country", "")
+                    .putString("widget_exit_city", "").putString("widget_exit_cc", "").apply();
             showAppNotification(getString(R.string.status_connected, "WireGuard"));
             PerdeWidgetProvider.updateAll(this);
+            PerdeStatusWidgetProvider.updateAll(this);
+            PerdeVpnService.refreshExitGeo(this, "wireguard");
             String pname = new File(currentProfilePath).getName();
             setStatus(getString(R.string.status_connected, "WireGuard"), "Profil: " + pname);
             addLog("WireGuard bağlandı: " + pname);
@@ -1732,13 +1737,16 @@ public class MainActivity extends Activity {
         PerdeVpnService.currentChannelState = "none";
         PerdeVpnService.currentStatusText = "";
         PerdeVpnService.currentDnsText = "";
-        prefs.edit().putString("widget_channel", "none").apply();
+        prefs.edit().putString("widget_channel", "none").putBoolean("widget_dns", false)
+                .putString("widget_exit_ip", "").putString("widget_exit_country", "")
+                .putString("widget_exit_city", "").putString("widget_exit_cc", "").apply();
         try {
             android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(78);
         } catch (Exception ignored) {
         }
         PerdeWidgetProvider.updateAll(this);
+        PerdeStatusWidgetProvider.updateAll(this);
         activeChannel = "none";
         setStatus(getString(R.string.status_stopped), "");
         addLog("Bağlantı kesildi");
