@@ -293,12 +293,16 @@ public class ServiceVPN extends VpnService {
 
             SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
             ArrayList<String> lines = new ArrayList<>();
+            ArrayList<String> pkgs = new ArrayList<>();
+            ArrayList<String> dests = new ArrayList<>();
             for (Conn c : snapshot) {
-                if (lines.size() >= 30) break;
+                if (lines.size() >= 60) break;
                 String mark = (c.uid >= 0 && isTrafficStoppedForUid(c.uid)) ? "⛔ " : "";
                 String time = fmt.format(new Date(c.lastSeen));
                 if ("dns".equals(c.dir)) {
                     lines.add(mark + time + "  DNS  " + c.query + " → " + c.daddr);
+                    pkgs.add("");
+                    dests.add(c.query != null ? c.query : "");
                 } else {
                     String proto = c.protocol == 6 ? "TCP" : c.protocol == 17 ? "UDP" : "IP" + c.protocol;
                     String line = mark + time + "  " + resolveLabel(c.uid) + " " + c.dir + " → "
@@ -308,6 +312,9 @@ public class ServiceVPN extends VpnService {
                         line += " · ↓" + fmtBytes(c.received) + " ↑" + fmtBytes(c.sent);
                     }
                     lines.add(line);
+                    String entryPkg = c.uid >= 0 ? firstPackageForUid(c.uid) : null;
+                    pkgs.add(entryPkg != null ? entryPkg : "");
+                    dests.add(c.daddr != null ? c.daddr : "");
                 }
             }
 
@@ -333,6 +340,8 @@ public class ServiceVPN extends VpnService {
             Intent i = new Intent("com.prt.perde.CONNECTIONS");
             i.setPackage(getPackageName());
             i.putStringArrayListExtra("lines", lines);
+            i.putStringArrayListExtra("pkgs", pkgs);
+            i.putStringArrayListExtra("dests", dests);
             sendBroadcast(i);
         } catch (Exception ignored) {
         }

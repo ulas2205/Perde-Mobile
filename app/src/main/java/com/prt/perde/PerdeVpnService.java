@@ -536,10 +536,11 @@ public class PerdeVpnService extends VpnService {
     private File generateBlockedNames(File dir, String category) {
         String[] assets;
         switch (category) {
-            case "news": assets = new String[]{"blocklists/unified.txt", "blocklists/fakenews-extra.txt"}; break;
-            case "gambling": assets = new String[]{"blocklists/unified.txt", "blocklists/gambling-extra.txt"}; break;
-            case "porn": assets = new String[]{"blocklists/unified.txt", "blocklists/porn-extra.txt"}; break;
-            case "ads": assets = new String[]{"blocklists/unified.txt"}; break;
+            case "ads": assets = new String[]{"blocklists/normal.txt", "blocklists/custom-extra.txt"}; break;
+            case "pro": assets = new String[]{"blocklists/pro.txt", "blocklists/custom-extra.txt"}; break;
+            case "ultimate": assets = new String[]{"blocklists/ultimate.txt", "blocklists/custom-extra.txt"}; break;
+            case "news": case "gambling": case "porn":
+                assets = new String[]{"blocklists/pro.txt", "blocklists/custom-extra.txt"}; break;
             default: return null;
         }
         try {
@@ -553,11 +554,25 @@ public class PerdeVpnService extends VpnService {
                         String[] parts = t.split("\\s+");
                         String dom = parts.length >= 2 ? parts[1] : parts[0];
                         dom = dom.trim().toLowerCase(Locale.getDefault());
+                        if (dom.startsWith("*.")) dom = dom.substring(2);
                         if (dom.contains(".") && dom.matches("[a-z0-9.-]+")) {
                             domains.add(dom);
                         }
                     }
                 }
+            }
+            try {
+                Set<String> custom = getSharedPreferences("perde_prefs", MODE_PRIVATE)
+                        .getStringSet("custom_blocked_domains", null);
+                if (custom != null) {
+                    for (String d : custom) {
+                        if (d == null) continue;
+                        String dom = d.trim().toLowerCase(Locale.getDefault());
+                        if (dom.startsWith("*.")) dom = dom.substring(2);
+                        if (dom.contains(".") && dom.matches("[a-z0-9.-]+")) domains.add(dom);
+                    }
+                }
+            } catch (Exception ignored) {
             }
             File f = new File(dir, "blocked-names.txt");
             Files.write(f.toPath(), String.join("\n", domains).getBytes(StandardCharsets.UTF_8));
@@ -576,7 +591,7 @@ public class PerdeVpnService extends VpnService {
             File dir = new File(getFilesDir(), "dnscrypt");
             if (!dir.exists()) dir.mkdirs();
 
-            String blocklist = p.getString("dns_blocklist", "off");
+            String blocklist = p.getString("dns_blocklist", "ads");
             File blockedFile = null;
             if (blocklist != null && !"off".equals(blocklist)) {
                 blockedFile = generateBlockedNames(dir, blocklist);

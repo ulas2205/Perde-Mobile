@@ -87,7 +87,13 @@ public class MainActivity extends Activity {
     private TextView subStatusView;
     private TextView profileView;
     private TextView logView;
-    private TextView connView;
+    private LinearLayout connList;
+    private String activeConnFilter = "all";
+    private Button[] connFilterBtns;
+    private final java.util.ArrayList<String> lastConnLines = new ArrayList<>();
+    private final java.util.ArrayList<String> lastConnPkgs = new ArrayList<>();
+    private final java.util.ArrayList<String> lastConnDests = new ArrayList<>();
+    private LinearLayout logCardRef;
     private final HashMap<String, TextView> nodeValueViews = new HashMap<>();
     private List<ApplicationInfo> lastApps = new ArrayList<>();
     private ScrollView contentScrollView;
@@ -146,20 +152,21 @@ public class MainActivity extends Activity {
                 refreshToggles();
             } else if ("com.prt.perde.CONNECTIONS".equals(action)) {
                 java.util.ArrayList<String> lines = intent.getStringArrayListExtra("lines");
-                if (lines != null && connView != null) {
-                    android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
-                    for (int li = 0; li < lines.size(); li++) {
-                        String line = lines.get(li);
-                        int startIdx = sb.length();
-                        sb.append(line);
-                        if (line.startsWith("⛔")) {
-                            sb.setSpan(new android.text.style.ForegroundColorSpan(C_RED),
-                                    startIdx, sb.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        }
-                        if (li < lines.size() - 1) sb.append("\n");
-                    }
-                    connView.setText(sb);
+                java.util.ArrayList<String> pkgs = intent.getStringArrayListExtra("pkgs");
+                java.util.ArrayList<String> dests = intent.getStringArrayListExtra("dests");
+                synchronized (lastConnLines) {
+                    lastConnLines.clear();
+                    if (lines != null) lastConnLines.addAll(lines);
                 }
+                synchronized (lastConnPkgs) {
+                    lastConnPkgs.clear();
+                    if (pkgs != null) lastConnPkgs.addAll(pkgs);
+                }
+                synchronized (lastConnDests) {
+                    lastConnDests.clear();
+                    if (dests != null) lastConnDests.addAll(dests);
+                }
+                renderConnList();
             } else if ("com.prt.perde.TUNNEL_CONNECTED".equals(action)) {
                 String dns = intent.getStringExtra("dns");
                 if (!"wireguard".equals(activeChannel)) activeChannel = "plain";
@@ -310,8 +317,8 @@ public class MainActivity extends Activity {
         dnsCard.addView(text("Tor kanalında şifreli DNS (DNSCrypt) + engel listesi.", 12, false, C_DIM));
         Spinner blocklistSpinner = new Spinner(this);
         blocklistSpinner.setBackground(roundedBg(C_STOP, 8));
-        String[] blLabels = {"Kapalı", "Reklam", "Reklam + Haber", "Reklam + Kumar", "Reklam + Yetişkin"};
-        String[] blValues = {"off", "ads", "news", "gambling", "porn"};
+        String[] blLabels = {"Kapalı", "Reklam", "Reklam + İzleyiciler", "Kapsamlı"};
+        String[] blValues = {"off", "ads", "pro", "ultimate"};
         ArrayAdapter<String> blAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, blLabels) {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
@@ -331,7 +338,8 @@ public class MainActivity extends Activity {
         };
         blAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         blocklistSpinner.setAdapter(blAdapter);
-        String curBl = prefs.getString("dns_blocklist", "off");
+        String curBl = prefs.getString("dns_blocklist", "ads");
+        if ("news".equals(curBl) || "gambling".equals(curBl) || "porn".equals(curBl)) curBl = "pro";
         for (int bi = 0; bi < blValues.length; bi++) {
             if (blValues[bi].equals(curBl)) blocklistSpinner.setSelection(bi);
         }
@@ -468,11 +476,64 @@ public class MainActivity extends Activity {
 
         // ---- Gunluk sayfasi ----
         LinearLayout connCard = card(pageLog);
-        connCard.addView(text("Bağlantılar", 14, true, C_TEXT));
-        connView = text("Henüz bağlantı yok — kanalı başlatınca burada görünecek.", 12, false, C_DIM);
-        connCard.addView(withTopMargin(connView, 6));
+        LinearLayout connHeadRow = row(connCard, 0);
+        TextView connTitle = text("Bağlantılar", 14, true, C_TEXT);
+        connTitle.setLayoutParams(weightParams(connTitle));
+        connHeadRow.addView(connTitle);
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams frLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        frLp.topMargin = dp(8);
+        filterRow.setLayoutParams(frLp);
+        connCard.addView(filterRow);
+        String[] filterLabels = {"Tümü", "Engellenen", "İzinli", "Reklam"};
+        String[] filterKeys = {"all", "blocked", "allowed", "ads"};
+        connFilterBtns = new Button[4];
+        for (int fi = 0; fi < filterLabels.length; fi++) {
+            Button chip = new Button(this);
+            chip.setText(filterLabels[fi]);
+            chip.setAllCaps(false);
+            chip.setTextColor(Color.WHITE);
+            chip.setTextSize(10);
+            chip.setAutoSizeTextTypeWithDefaults(android.widget.TextView.AUTO_SIZE_TEXT_TYPE_UNIFORM);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (fi > 0) clp.leftMargin = dp(6);
+            chip.setLayoutParams(clp);
+            final String fKey = filterKeys[fi];
+            chip.setOnClickListener(v -> {
+                activeConnFilter = fKey;
+                styleConnFilters();
+                renderConnList();
+            });
+            filterRow.addView(chip);
+            connFilterBtns[fi] = chip;
+        }
+        styleConnFilters();
+        connList = new LinearLayout(this);
+        connList.setOrientation(LinearLayout.VERTICAL);
+        connList.setLayoutParams(topMargin(connList.getLayoutParams(), 6));
+        connList.addView(text("Henüz bağlantı yok — kanalı başlatınca burada görünecek.", 12, false, C_DIM));
+        TextView connHint = text("İpucu: Bir bağlantıya dokun → engelle / izin ver seçenekleri açılır.", 11, false, C_DIM);
+        connCard.addView(withTopMargin(connHint, 4));
+        connCard.addView(connList);
         pageLog.addView(sectionLabel("Günlük"));
+        LinearLayout logToggleRow = row(pageLog, 8);
+        TextView logToggleLabel = text("Olay günlüğünü göster", 13, false, C_TEXT);
+        logToggleLabel.setLayoutParams(weightParams(logToggleLabel));
+        logToggleRow.addView(logToggleLabel);
+        Switch logToggle = new Switch(this);
+        logToggle.setChecked(prefs.getBoolean("show_event_log", false));
+        logToggle.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
+        logToggle.setOnCheckedChangeListener((bv, checked) -> {
+            prefs.edit().putBoolean("show_event_log", checked).apply();
+            if (logCardRef != null) logCardRef.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
+        logToggleRow.addView(logToggle);
+
         LinearLayout logCard = card(pageLog);
+        logCardRef = logCard;
+        if (!prefs.getBoolean("show_event_log", false)) logCard.setVisibility(View.GONE);
         logView = text("", 12, false, C_TEXT);
         logCard.addView(logView);
         Button exportBtn = accentButton("Günlüğü dışa aktar");
@@ -867,6 +928,170 @@ public class MainActivity extends Activity {
             if (nm != null) nm.notify(78, n);
         } catch (Exception ignored) {
         }
+    }
+
+    private void styleConnFilters() {
+        if (connFilterBtns == null) return;
+        String[] keys = {"all", "blocked", "allowed", "ads"};
+        for (int i = 0; i < connFilterBtns.length && i < keys.length; i++) {
+            Button btn = connFilterBtns[i];
+            if (btn == null) continue;
+            boolean sel = keys[i].equals(activeConnFilter);
+            btn.setBackground(roundedBg(sel ? C_ACCENT : C_STOP, 8));
+            btn.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+    }
+
+    private boolean matchesConnFilter(int idx) {
+        String filter = activeConnFilter != null ? activeConnFilter : "all";
+        if ("all".equals(filter)) return true;
+        String line = idx < lastConnLines.size() ? lastConnLines.get(idx) : "";
+        String pkg = idx < lastConnPkgs.size() ? lastConnPkgs.get(idx) : "";
+        String dest = idx < lastConnDests.size() ? lastConnDests.get(idx) : "";
+        switch (filter) {
+            case "blocked":
+                return line.startsWith("⛔");
+            case "allowed":
+                if (pkg == null || pkg.isEmpty()) return false;
+                boolean allow = prefs.getStringSet("allow_when_blocked_apps", new HashSet<>()).contains(pkg);
+                boolean direct = prefs.getStringSet("excluded_apps", new HashSet<>()).contains(pkg);
+                return allow || direct;
+            case "ads":
+                return isAdOrTrackerDest(dest);
+            default:
+                return true;
+        }
+    }
+
+    private boolean isAdOrTrackerDest(String dest) {
+        if (dest == null || dest.isEmpty()) return false;
+        String d = dest.toLowerCase(Locale.getDefault());
+        if (d.startsWith("*.")) d = d.substring(2);
+        Set<String> custom = prefs.getStringSet("custom_blocked_domains", new HashSet<>());
+        if (custom != null) {
+            for (String c : custom) {
+                if (c != null && (d.equals(c) || d.endsWith("." + c))) return true;
+            }
+        }
+        String[] keys = {
+                "doubleclick", "googlesyndication", "google-analytics", "googletagmanager",
+                "analytics", "tracker", "telemetry", "metric", "metrics",
+                "ads.", ".ads", "adservice", "adsystem", "amazon-adsystem",
+                "scorecardresearch", "quantserve", "taboola", "outbrain",
+                "criteo", "pubmatic", "rubicon", "smartadserver", "adnxs",
+                "moatads", "chartbeat", "parsely", "newrelic", "sentry",
+                "bugsnag", "crashlytics", "firebase", "adjust.com", "appsflyer",
+                "branch.io", "singular", "amplitude", "mixpanel", "segment"
+        };
+        for (String k : keys) {
+            if (d.contains(k)) return true;
+        }
+        return false;
+    }
+
+    private void renderConnList() {
+        if (connList == null) return;
+        connList.removeAllViews();
+        boolean any = false;
+        synchronized (lastConnLines) {
+            for (int li = 0; li < lastConnLines.size(); li++) {
+                if (!matchesConnFilter(li)) continue;
+                any = true;
+                String line = lastConnLines.get(li);
+                TextView row = text(line, 12, false, line.startsWith("⛔") ? C_RED : C_TEXT);
+                row.setTypeface(android.graphics.Typeface.MONOSPACE);
+                row.setPadding(dp(8), dp(7), dp(8), dp(7));
+                row.setBackground(roundedBg(C_STOP, 8));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = dp(4);
+                row.setLayoutParams(rlp);
+                final String fpkg = li < lastConnPkgs.size() ? lastConnPkgs.get(li) : "";
+                final String fdest = li < lastConnDests.size() ? lastConnDests.get(li) : "";
+                row.setOnClickListener(v -> showConnectionActions(fpkg, fdest));
+                connList.addView(row);
+            }
+        }
+        if (!any) {
+            connList.addView(text("Bu filtrede kayıt yok.", 12, false, C_DIM));
+        }
+    }
+
+    private void showConnectionActions(String pkg, String dest) {
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        String title = (dest != null && !dest.isEmpty()) ? dest : "Bağlantı";
+        boolean hasPkg = pkg != null && !pkg.isEmpty();
+        String appName = title;
+        if (hasPkg) {
+            try {
+                appName = getPackageManager().getApplicationLabel(
+                        getPackageManager().getApplicationInfo(pkg, 0)).toString();
+            } catch (Exception ignored) {
+                appName = pkg;
+            }
+            title = appName;
+            final String fAppName = appName;
+            int mode = appModeOf(pkg);
+            if (mode != 2) {
+                labels.add("Uygulamayı engelle");
+                actions.add(() -> setAppMode(pkg, 2, fAppName));
+            }
+            if (mode != 1) {
+                labels.add("Tünelden çıkar (Direkt)");
+                actions.add(() -> setAppMode(pkg, 1, fAppName));
+            }
+            if (mode != 0) {
+                labels.add("Tünele al (normal)");
+                actions.add(() -> setAppMode(pkg, 0, fAppName));
+            }
+            boolean allowNow = prefs.getStringSet("allow_when_blocked_apps", new HashSet<>()).contains(pkg);
+            labels.add(allowNow ? "Trafik durdurulunca izni kaldır" : "Trafik durdurulunca izin ver");
+            actions.add(() -> {
+                Set<String> allow = new HashSet<>(prefs.getStringSet("allow_when_blocked_apps", new HashSet<>()));
+                if (allow.contains(pkg)) allow.remove(pkg); else allow.add(pkg);
+                prefs.edit().putStringSet("allow_when_blocked_apps", allow).apply();
+                if (gbSwitch != null && gbSwitch.isChecked()) {
+                    Intent bi = new Intent(this, PerdeVpnService.class);
+                    bi.setAction("com.prt.perde.BLOCK_ALL");
+                    startService(bi);
+                }
+                addLog(fAppName + ": trafik durdurma izni " + (allow.contains(pkg) ? "açık" : "kapalı"));
+            });
+        }
+        boolean domainLike = dest != null && dest.contains(".") && dest.matches("[a-zA-Z0-9.*-]+");
+        if (domainLike) {
+            String dom = dest.toLowerCase(Locale.getDefault());
+            if (dom.startsWith("*.")) dom = dom.substring(2);
+            final String fDom = dom;
+            Set<String> custom = prefs.getStringSet("custom_blocked_domains", new HashSet<>());
+            if (custom != null && custom.contains(dom)) {
+                labels.add("Alan adı engelini kaldır (" + dom + ")");
+                actions.add(() -> {
+                    Set<String> c2 = new HashSet<>(prefs.getStringSet("custom_blocked_domains", new HashSet<>()));
+                    c2.remove(fDom);
+                    prefs.edit().putStringSet("custom_blocked_domains", c2).apply();
+                    addLog(fDom + " engeli kaldırıldı (Tor yeniden başlayınca etki eder)");
+                });
+            } else {
+                labels.add("Bu alan adını engelle (" + dom + ")");
+                actions.add(() -> {
+                    Set<String> c2 = new HashSet<>(prefs.getStringSet("custom_blocked_domains", new HashSet<>()));
+                    c2.add(fDom);
+                    prefs.edit().putStringSet("custom_blocked_domains", c2).apply();
+                    addLog(fDom + " engellendi (Tor yeniden başlayınca etki eder)");
+                });
+            }
+        }
+        if (labels.isEmpty()) {
+            Toast.makeText(this, "Bu bağlantı için seçenek yok", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
+                .setNegativeButton("İptal", null)
+                .show();
     }
 
     private void openVpnSettings() {

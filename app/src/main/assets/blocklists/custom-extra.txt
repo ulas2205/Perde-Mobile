@@ -1,0 +1,2 @@
+# Perde ozel telemetri engelleri
+metric.gstatic.com
