@@ -1,6 +1,7 @@
 package com.prt.perde;
 
 import android.annotation.SuppressLint;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Intent;
@@ -14,10 +15,14 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,6 +53,13 @@ public class PerdeVpnService extends VpnService {
     private volatile boolean nativeLoopRunning = false;
     private Thread packetThread = null;
 
+    // Faz 3: DNSCrypt + engelli uygulamalar + baglanti bildirimleri
+    private static final int DNSCRYPT_PORT = 5354;
+    private Process dnscryptProcess = null;
+    private volatile boolean stopping = false;
+    private volatile boolean connected = false;
+    private final List<Integer> appliedBlockedUids = new ArrayList<>();
+
     // Bildirim kanalı oluştur (SDK 26+)
     @SuppressLint("UnspecifiedNotificationEnabled")
     private void createNotificationChannel() {
@@ -74,7 +86,10 @@ public class PerdeVpnService extends VpnService {
     public int onStartCommand(android.content.Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
 
-        if ("com.prt.perde.START_TOR".equals(action)) {
+        if ("com.prt.perde.BLOCK_ALL".equals(action)) {
+            // Tum trafigi durdur: paket iletimi olmayan kara delik tunel
+            startBlackholeTunnel();
+        } else if ("com.prt.perde.START_TOR".equals(action)) {
             // Faz 2: Tor kanalı - ANR engeli: ağır iş arka planda
             new Thread(this::startTorChannel, "PerdeTor").start();
         } else if ("com.prt.perde.STOP_TOR".equals(action)) {
@@ -108,11 +123,59 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
+    /** Kara delik tünelinde internete cikabilenler: sadece "trafik durdurulunca izin ver" isaretliler. */
+    private void applyAllowWhenBlocked(Builder builder) {
+        try {
+            Set<String> allow = getSharedPreferences("perde_prefs", MODE_PRIVATE)
+                    .getStringSet("allow_when_blocked_apps", new HashSet<>());
+            if (allow == null) return;
+            for (String pkg : allow) {
+                if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) continue;
+                try {
+                    builder.addDisallowedApplication(pkg);
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Tüm trafiği durdur: iletimi olmayan kara delik tünel (istisnalar: Direkt modundakiler). */
+    private void startBlackholeTunnel() {
+        stopTor();
+        closeTunnel();
+        stopping = false;
+        connected = false;
+
+        Builder builder = new Builder();
+        builder.setSession(getString(R.string.app_name) + " Block");
+        builder.addAddress("10.2.0.2", 32);
+        builder.addRoute("0.0.0.0", 0);
+        builder.addDnsServer("1.1.1.1");
+        applyOptionalIpv6(builder);
+        applyAllowWhenBlocked(builder);
+        try {
+            tunnel = builder.establish();
+        } catch (Exception e) {
+            Log.e(TAG, "Kara delik tüneli kurulamadı", e);
+            tunnel = null;
+        }
+        if (tunnel != null) {
+            connected = true;
+            applyBlockedApps();
+            sendTunnelStatusBroadcast("Trafik durduruldu", "");
+        } else {
+            sendTunnelStatusBroadcast("Bağlı değil", "VPN kurulamadı");
+        }
+    }
+
     /** Varsayılan tünel: 10.0.0.2 adresi, tüm trafiğe route */
     private void startDefaultTunnel() {
         // Önceki kanalları kapat
         stopTor();
         closeTunnel();
+        stopping = false;
+        connected = false;
 
         Builder builder = new Builder();
         builder.setSession(getString(R.string.app_name));
@@ -120,6 +183,7 @@ public class PerdeVpnService extends VpnService {
         builder.addRoute("0.0.0.0", 0);
         // Varsayılan DNS
         builder.addDnsServer("1.1.1.1");
+        applyOptionalIpv6(builder);
         applyExcludedApps(builder);
         try {
             tunnel = builder.establish();
@@ -128,6 +192,8 @@ public class PerdeVpnService extends VpnService {
             tunnel = null;
         }
         if (tunnel != null) {
+            connected = true;
+            applyBlockedApps();
             sendTunnelStatusBroadcast("Bağlı", "1.1.1.1");
         } else {
             sendTunnelStatusBroadcast("Bağlı değil", "1.1.1.1");
@@ -143,6 +209,8 @@ public class PerdeVpnService extends VpnService {
         // Önceki kanalları kapat
         stopTor();
         closeTunnel();
+        stopping = false;
+        connected = false;
 
         // ---- 1. Tor dizinleri ve yapılandırma ----
         File filesDir = getFilesDir();
@@ -165,7 +233,7 @@ public class PerdeVpnService extends VpnService {
                 "PidFile " + pidFile.getAbsolutePath() + "\n" +
                 "Log notice stderr\n" +
                 "SafeLogging 1\n" +
-                "ClientOnly 1\n";
+                "ClientOnly 1\n" + excludeNodesConfig();
 
         try {
             Files.write(confFile.toPath(), torrc.getBytes(StandardCharsets.UTF_8));
@@ -220,12 +288,17 @@ public class PerdeVpnService extends VpnService {
             return;
         }
 
+        // DNSCrypt: Tor SOCKS hazir; sifreli DNS + engel listeleri (varsa)
+        boolean dnsCryptOk = startDnsCrypt();
+        int dnsJniPort = dnsCryptOk ? DNSCRYPT_PORT : TOR_DNS_PORT;
+
         // ---- 4. VPN tüneli ----
         Builder builder = new Builder();
         builder.setSession(getString(R.string.app_name) + " Tor");
         builder.addAddress("10.1.10.1", 32);      // VPN4 (InviZible tarzı)
         builder.addRoute("0.0.0.0", 0);           // tüm trafik
         builder.addDnsServer("1.1.1.1");          // DNS; libinvizible port53→Tor DNS (fwd53)
+        applyOptionalIpv6(builder);
         // Tor'un kendi trafiğini VPN'den dışla (routing loop engeli)
         try {
             builder.addDisallowedApplication(getPackageName());
@@ -258,7 +331,7 @@ public class PerdeVpnService extends VpnService {
             nativeVPN = new pan.alexander.tordnscrypt.vpn.service.ServiceVPN();
             nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
             nativeVPN.jni_start(nativeContext);
-            nativeVPN.jni_socks5_for_tor(LOOPBACK, TOR_SOCKS_PORT, "", "", false, TOR_DNS_PORT);
+            nativeVPN.jni_socks5_for_tor(LOOPBACK, TOR_SOCKS_PORT, "", "", false, dnsJniPort);
             // Proxy yok
             try {
                 nativeVPN.jni_socks5_for_proxy("", 0, "", "");
@@ -287,6 +360,7 @@ public class PerdeVpnService extends VpnService {
                 } finally {
                     nativeLoopRunning = false;
                     Log.i(TAG, "jni_run sonlandı");
+                    notifyDisconnectedIfNeeded();
                 }
             });
             packetThread.setDaemon(true);
@@ -299,7 +373,9 @@ public class PerdeVpnService extends VpnService {
             return;
         }
 
-        sendTunnelStatusBroadcast("Bağlı (Tor)", LOOPBACK + ":" + TOR_SOCKS_PORT);
+        connected = true;
+        applyBlockedApps();
+        sendTunnelStatusBroadcast("Bağlı (Tor)", dnsCryptOk ? "Tor + DNSCrypt:5354" : LOOPBACK + ":" + TOR_SOCKS_PORT);
     }
 
     /** Portun açılmasını bekle (ms timeout). */
@@ -323,6 +399,9 @@ public class PerdeVpnService extends VpnService {
 
     /** Tor process'i durdur + native paket iletimini kapat. */
     private void stopTor() {
+        stopping = true;
+        stopDnsCrypt();
+        clearBlockedApps();
         // Native döngüyü durdur
         if (nativeVPN != null && nativeContext != -1) {
             try {
@@ -363,6 +442,249 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
+    /** Tor düğüm ayar satırları: ExcludeExitNodes / ExitNodes / ExcludeNodes / EntryNodes / StrictNodes. */
+    private String excludeNodesConfig() {
+        try {
+            SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            StringBuilder sb = new StringBuilder();
+            appendTorNodeLine(sb, p, "tor_exclude_exit_enabled", "tor_exclude_exit_countries", "ExcludeExitNodes", false);
+            appendTorNodeLine(sb, p, "tor_exit_enabled", "tor_exit_countries", "ExitNodes", false);
+            appendTorNodeLine(sb, p, "tor_exclude_enabled", "tor_excluded_countries", "ExcludeNodes", true);
+            appendTorNodeLine(sb, p, "tor_entry_enabled", "tor_entry_countries", "EntryNodes", false);
+            if (p.getBoolean("tor_strict", false)) {
+                sb.append("StrictNodes 1\n");
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void appendTorNodeLine(StringBuilder sb, SharedPreferences p, String enabledKey,
+                                   String listKey, String directive, boolean defaultEnabled) {
+        if (!p.getBoolean(enabledKey, defaultEnabled)) return;
+        Set<String> set = p.getStringSet(listKey, null);
+        if (set == null || set.isEmpty()) return;
+        java.util.List<String> sorted = new ArrayList<>();
+        for (String c : set) {
+            if (c != null && !c.isEmpty()) sorted.add(c.toLowerCase(Locale.getDefault()));
+        }
+        if (sorted.isEmpty()) return;
+        java.util.Collections.sort(sorted);
+        sb.append(directive).append(' ');
+        for (int i = 0; i < sorted.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append('{').append(sorted.get(i)).append('}');
+        }
+        sb.append("\n");
+    }
+
+    /** IPv6 tercihi aciksa tun adresi/rotasi ekler (varsayilan kapali). */
+    private void applyOptionalIpv6(Builder builder) {
+        try {
+            boolean v6 = getSharedPreferences("perde_prefs", MODE_PRIVATE).getBoolean("ipv6", false);
+            if (!v6) return;
+            builder.addAddress("fd00:1:fd00:1:fd00:1:fd00:1", 128);
+            builder.addRoute("::", 0);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Engel listesi dosyasini asset'lerden uretir (hosts bicimi -> alan adi listesi). */
+    private File generateBlockedNames(File dir, String category) {
+        String[] assets;
+        switch (category) {
+            case "news": assets = new String[]{"blocklists/unified.txt", "blocklists/fakenews-extra.txt"}; break;
+            case "gambling": assets = new String[]{"blocklists/unified.txt", "blocklists/gambling-extra.txt"}; break;
+            case "porn": assets = new String[]{"blocklists/unified.txt", "blocklists/porn-extra.txt"}; break;
+            case "ads": assets = new String[]{"blocklists/unified.txt"}; break;
+            default: return null;
+        }
+        try {
+            java.util.LinkedHashSet<String> domains = new java.util.LinkedHashSet<>();
+            for (String asset : assets) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(getAssets().open(asset), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String t = line.trim();
+                        if (t.isEmpty() || t.startsWith("#")) continue;
+                        String[] parts = t.split("\\s+");
+                        String dom = parts.length >= 2 ? parts[1] : parts[0];
+                        dom = dom.trim().toLowerCase(Locale.getDefault());
+                        if (dom.contains(".") && dom.matches("[a-z0-9.-]+")) {
+                            domains.add(dom);
+                        }
+                    }
+                }
+            }
+            File f = new File(dir, "blocked-names.txt");
+            Files.write(f.toPath(), String.join("\n", domains).getBytes(StandardCharsets.UTF_8));
+            Log.i(TAG, "blocked-names uretildi: " + domains.size() + " kayit");
+            return f;
+        } catch (Exception e) {
+            Log.e(TAG, "blocked-names uretilemedi", e);
+            return null;
+        }
+    }
+
+    /** DNSCrypt proxy baslat (Tor SOCKS uzerinden). Basariliysa port dinliyor. */
+    private boolean startDnsCrypt() {
+        try {
+            SharedPreferences p = getSharedPreferences("perde_prefs", MODE_PRIVATE);
+            File dir = new File(getFilesDir(), "dnscrypt");
+            if (!dir.exists()) dir.mkdirs();
+
+            String blocklist = p.getString("dns_blocklist", "off");
+            File blockedFile = null;
+            if (blocklist != null && !"off".equals(blocklist)) {
+                blockedFile = generateBlockedNames(dir, blocklist);
+            }
+            boolean v6 = p.getBoolean("ipv6", false);
+
+            StringBuilder toml = new StringBuilder();
+            toml.append("listen_addresses = ['127.0.0.1:5354']\n");
+            toml.append("ipv6_servers = ").append(v6 ? "true" : "false").append("\n");
+            toml.append("server_names = ['dct-de', 'dct-de2', 'dnsforge.de-nofilter', 'nic.cz', 'doh.appliedprivacy.net', 'uncensoreddns-dk-ipv4']\n");
+            toml.append("proxy = 'socks5://127.0.0.1:9050'\n");
+            if (blockedFile != null) {
+                toml.append("[blocked_names]\nblocked_names_file = 'blocked-names.txt'\n");
+            }
+            toml.append("[sources]\n");
+            toml.append("  [sources.public-resolvers]\n");
+            toml.append("  urls = ['https://download.dnscrypt.info/resolvers-list/v3/public-resolvers.md', 'https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/master/v3/public-resolvers.md']\n");
+            toml.append("  cache_file = 'public-resolvers.md'\n");
+            toml.append("  minisign_key = 'RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3'\n");
+            toml.append("  refresh_delay = 72\n");
+            toml.append("  prefix = ''\n");
+            toml.append("  [sources.relays]\n");
+            toml.append("  urls = ['https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/master/v3/relays.md', 'https://download.dnscrypt.info/resolvers-list/v3/relays.md']\n");
+            toml.append("  cache_file = 'relays.md'\n");
+            toml.append("  minisign_key = 'RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3'\n");
+            toml.append("  refresh_delay = 72\n");
+            toml.append("  prefix = ''\n");
+
+            File confFile = new File(dir, "dnscrypt-proxy.toml");
+            Files.write(confFile.toPath(), toml.toString().getBytes(StandardCharsets.UTF_8));
+
+            String bin = getApplicationInfo().nativeLibraryDir + File.separator + "libdnscrypt-proxy.so";
+            if (!new File(bin).exists()) {
+                Log.e(TAG, "libdnscrypt-proxy.so bulunamadi");
+                return false;
+            }
+            ProcessBuilder pb = new ProcessBuilder(bin, "-config", confFile.getAbsolutePath());
+            pb.directory(dir);
+            pb.redirectErrorStream(true);
+            dnscryptProcess = pb.start();
+            final Process proc = dnscryptProcess;
+            Thread logThread = new Thread(() -> {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        Log.i("DnsCrypt", line);
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+            logThread.setDaemon(true);
+            logThread.start();
+            return waitForPort(LOOPBACK, DNSCRYPT_PORT, 20_000);
+        } catch (Exception e) {
+            Log.e(TAG, "DNSCrypt baslatilamadi", e);
+            return false;
+        }
+    }
+
+    private void stopDnsCrypt() {
+        if (dnscryptProcess != null) {
+            try { dnscryptProcess.destroy(); } catch (Exception ignored) { }
+            try { dnscryptProcess.destroyForcibly(); } catch (Exception ignored) { }
+            dnscryptProcess = null;
+        }
+    }
+
+    private boolean runSu(String cmd) {
+        try {
+            Process pr = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+            boolean done = pr.waitFor(15, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) {
+                pr.destroyForcibly();
+                return false;
+            }
+            return pr.exitValue() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Engelli uygulamalar icin iptables cikti kurallari (root varsa, yoksa sessizce gec). */
+    private void applyBlockedApps() {
+        final List<Integer> uids = new ArrayList<>();
+        try {
+            Set<String> blocked = getSharedPreferences("perde_prefs", MODE_PRIVATE)
+                    .getStringSet("blocked_apps", new HashSet<>());
+            if (blocked == null || blocked.isEmpty()) return;
+            for (String pkg : blocked) {
+                try {
+                    uids.add(getPackageManager().getApplicationInfo(pkg, 0).uid);
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (uids.isEmpty()) return;
+        new Thread(() -> {
+            StringBuilder cmd = new StringBuilder();
+            for (int uid : uids) {
+                cmd.append("iptables -I OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
+                cmd.append("ip6tables -I OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
+            }
+            if (runSu(cmd.toString())) {
+                synchronized (appliedBlockedUids) {
+                    appliedBlockedUids.clear();
+                    appliedBlockedUids.addAll(uids);
+                }
+                Log.i(TAG, "Engelli uygulama kurallari uygulandi: " + uids.size());
+            } else {
+                Log.i(TAG, "Engelli kurallari uygulanamadi (root yok ya da yetki yok)");
+            }
+        }, "PerdeBlocked").start();
+    }
+
+    private void clearBlockedApps() {
+        final List<Integer> uids;
+        synchronized (appliedBlockedUids) {
+            if (appliedBlockedUids.isEmpty()) return;
+            uids = new ArrayList<>(appliedBlockedUids);
+            appliedBlockedUids.clear();
+        }
+        new Thread(() -> {
+            StringBuilder cmd = new StringBuilder();
+            for (int uid : uids) {
+                cmd.append("iptables -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
+                cmd.append("ip6tables -D OUTPUT -m owner --uid-owner ").append(uid).append(" -j DROP; ");
+            }
+            runSu(cmd.toString());
+        }, "PerdeUnblocked").start();
+    }
+
+    /** Beklenmedik kopmada bildirim (kullanici durdurmadiysa). */
+    private void notifyDisconnectedIfNeeded() {
+        if (!connected || stopping) return;
+        connected = false;
+        try {
+            Notification n = new Notification.Builder(this, "perde_vpn_channel")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle("Perde")
+                    .setContentText("Bağlantı koptu")
+                    .setAutoCancel(true)
+                    .build();
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(77, n);
+        } catch (Exception ignored) {
+        }
+    }
+
     /** Tünel durumu değişince activity'e broadcast gönder */
     private void sendTunnelStatusBroadcast(String status, String dns) {
         Intent intent = new Intent("com.prt.perde.TUNNEL_STATUS");
@@ -386,6 +708,7 @@ public class PerdeVpnService extends VpnService {
     }
 
     private void closeTunnel() {
+        clearBlockedApps();
         if (tunnel != null) {
             try {
                 tunnel.close();
