@@ -119,6 +119,8 @@ public class MainActivity extends Activity {
 
     private String currentProfilePath = null;
     private String pendingChannel = null;
+    private boolean monitorUserStopped = false;
+    private Switch monitorToggleRef;
     private String activeChannel = "none"; // none | wireguard | tor | plain
     private final List<String> logLines = new ArrayList<>();
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
@@ -516,6 +518,24 @@ public class MainActivity extends Activity {
         connList.addView(text("Henüz bağlantı yok — kanalı başlatınca burada görünecek.", 12, false, C_DIM));
         TextView connHint = text("İpucu: Bir bağlantıya dokun → engelle / izin ver seçenekleri açılır.", 11, false, C_DIM);
         connCard.addView(withTopMargin(connHint, 4));
+        LinearLayout monitorRow = row(connCard, 6);
+        TextView monitorLabel = text("Kanal kapalıyken de izle", 13, false, C_TEXT);
+        monitorLabel.setLayoutParams(weightParams(monitorLabel));
+        monitorRow.addView(monitorLabel);
+        Switch monitorToggle = new Switch(this);
+        monitorToggleRef = monitorToggle;
+        monitorToggle.setChecked(prefs.getBoolean("monitor_always", true));
+        monitorToggle.setTrackTintList(ColorStateList.valueOf(C_ACCENT));
+        monitorToggle.setOnCheckedChangeListener((bv, checked) -> {
+            prefs.edit().putBoolean("monitor_always", checked).apply();
+            if (checked) {
+                monitorUserStopped = false;
+                maybeStartMonitor();
+            } else if ("plain".equals(activeChannel)) {
+                stopVpn();
+            }
+        });
+        monitorRow.addView(monitorToggle);
         connCard.addView(connList);
         pageLog.addView(sectionLabel("Günlük"));
         LinearLayout logToggleRow = row(pageLog, 8);
@@ -590,6 +610,25 @@ public class MainActivity extends Activity {
             addLog("Servis durumu geri yüklendi: " + stChannel);
         }
         addLog("Perde hazır");
+        maybeStartMonitor();
+    }
+
+    /** Kanal kapalıyken Bağlantılar dolsun diye izleme tünelini başlatır. */
+    private void maybeStartMonitor() {
+        if (!prefs.getBoolean("monitor_always", true)) return;
+        if (monitorUserStopped) return;
+        String cur = PerdeVpnService.currentChannelState;
+        if (cur != null && !"none".equals(cur)) return;
+        if (!"none".equals(activeChannel)) return;
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) {
+            pendingChannel = "monitor";
+            try { startActivityForResult(prepare, VPN_REQUEST_CODE); } catch (Exception ignored) { }
+        } else {
+            Intent i = new Intent(this, PerdeVpnService.class);
+            i.setAction("com.prt.perde.START_MONITOR");
+            startService(i);
+        }
     }
 
     @Override
@@ -713,7 +752,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshToggles() {
-        if (wgToggleBtn != null) setToggle(wgToggleBtn, "wireguard".equals(activeChannel) || "plain".equals(activeChannel));
+        if (wgToggleBtn != null) setToggle(wgToggleBtn, "wireguard".equals(activeChannel));
         if (torToggleBtn != null) setToggle(torToggleBtn, "tor".equals(activeChannel));
     }
 
@@ -1732,6 +1771,7 @@ public class MainActivity extends Activity {
     // ================= Durdur / Sonuçlar =================
 
     private void stopVpn() {
+        monitorUserStopped = true;
         WireGuardChannel.stop(this);
         stopPerdeService();
         PerdeVpnService.currentChannelState = "none";
@@ -1779,6 +1819,13 @@ public class MainActivity extends Activity {
                     startService(torIntent);
                     addLog("Tor başlatılıyor…");
                     break;
+                case "monitor": {
+                    Intent monIntent = new Intent(this, PerdeVpnService.class);
+                    monIntent.setAction("com.prt.perde.START_MONITOR");
+                    startService(monIntent);
+                    addLog("İzleme tüneli başlatılıyor…");
+                    break;
+                }
                 default:
                     startService(new Intent(this, PerdeVpnService.class));
                     addLog("Tünel başlatılıyor…");

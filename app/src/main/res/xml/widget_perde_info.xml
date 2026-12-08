@@ -8,4 +8,5 @@
     android:minWidth="64dp"
     android:targetCellHeight="1"
     android:targetCellWidth="1"
+    android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="0" />

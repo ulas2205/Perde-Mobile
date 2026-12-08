@@ -26,6 +26,13 @@ public class PerdeStatusWidgetProvider extends AppWidgetProvider {
         }
     }
 
+
+    @Override
+    public void onAppWidgetOptionsChanged(Context context, AppWidgetManager appWidgetManager,
+                                          int appWidgetId, android.os.Bundle newOptions) {
+        updateWidget(context, appWidgetManager, appWidgetId);
+    }
+
     public static void updateAll(Context context) {
         try {
             AppWidgetManager mgr = AppWidgetManager.getInstance(context);
@@ -49,6 +56,26 @@ public class PerdeStatusWidgetProvider extends AppWidgetProvider {
         return sb.toString();
     }
 
+
+    /** Widget boyutuna göre yazı ölçeği: küçük 0.85 / orta 1.0 / büyük 1.3 */
+    private static float widgetScale(AppWidgetManager mgr, int appWidgetId) {
+        try {
+            android.os.Bundle o = mgr.getAppWidgetOptions(appWidgetId);
+            int w = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180);
+            int h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 130);
+            if (w >= 260 || h >= 200) return 1.3f;
+            if (w >= 210 || h >= 160) return 1.15f;
+            if (w < 180 || h < 110) return 0.85f;
+            return 1.0f;
+        } catch (Exception e) {
+            return 1.0f;
+        }
+    }
+
+    private static void setSp(RemoteViews views, int viewId, float sp) {
+        views.setTextViewTextSize(viewId, android.util.TypedValue.COMPLEX_UNIT_SP, sp);
+    }
+
     private static void updateWidget(Context context, AppWidgetManager mgr, int appWidgetId) {
         SharedPreferences p = context.getSharedPreferences("perde_prefs", Context.MODE_PRIVATE);
         String ch = p.getString("widget_channel", "none");
@@ -57,7 +84,7 @@ public class PerdeStatusWidgetProvider extends AppWidgetProvider {
         switch (ch) {
             case "tor": channelLabel = "Tor"; break;
             case "wireguard": channelLabel = "WireGuard (VPN)"; break;
-            case "plain": channelLabel = "Tünel"; break;
+            case "plain": channelLabel = "Direkt (İzleme)"; break;
             case "blockall": channelLabel = "Trafik durduruldu"; break;
             default: channelLabel = "Kapalı"; break;
         }
@@ -77,11 +104,17 @@ public class PerdeStatusWidgetProvider extends AppWidgetProvider {
             geo = (flag.isEmpty() ? "" : flag + " ") + country;
         }
 
+        float scale = widgetScale(mgr, appWidgetId);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_status);
         views.setTextViewText(R.id.widget_ch, channelLabel);
         views.setTextViewText(R.id.widget_geo, geo);
         views.setTextViewText(R.id.widget_ip, (ip == null || ip.isEmpty()) ? "IP: —" : "IP: " + ip);
         views.setTextViewText(R.id.widget_dns, dnsActive ? "DNSCrypt: Aktif ●" : "DNSCrypt: Kapalı ○");
+        setSp(views, R.id.widget_title, 11f * scale);
+        setSp(views, R.id.widget_ch, 16f * scale);
+        setSp(views, R.id.widget_geo, 13f * scale);
+        setSp(views, R.id.widget_ip, 12f * scale);
+        setSp(views, R.id.widget_dns, 11f * scale);
 
         Intent open = new Intent(context, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

@@ -36,6 +36,13 @@ public class PerdeWidgetProvider extends AppWidgetProvider {
         }
     }
 
+
+    @Override
+    public void onAppWidgetOptionsChanged(Context context, AppWidgetManager appWidgetManager,
+                                          int appWidgetId, android.os.Bundle newOptions) {
+        updateWidget(context, appWidgetManager, appWidgetId);
+    }
+
     public static void updateAll(Context context) {
         try {
             AppWidgetManager mgr = AppWidgetManager.getInstance(context);
@@ -45,6 +52,26 @@ public class PerdeWidgetProvider extends AppWidgetProvider {
             }
         } catch (Exception ignored) {
         }
+    }
+
+
+    /** Widget boyutuna göre yazı ölçeği: küçük 0.85 / orta 1.0 / büyük 1.3 */
+    private static float widgetScale(AppWidgetManager mgr, int appWidgetId) {
+        try {
+            android.os.Bundle o = mgr.getAppWidgetOptions(appWidgetId);
+            int w = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180);
+            int h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 130);
+            if (w >= 260 || h >= 200) return 1.3f;
+            if (w >= 210 || h >= 160) return 1.15f;
+            if (w < 180 || h < 110) return 0.85f;
+            return 1.0f;
+        } catch (Exception e) {
+            return 1.0f;
+        }
+    }
+
+    private static void setSp(RemoteViews views, int viewId, float sp) {
+        views.setTextViewTextSize(viewId, android.util.TypedValue.COMPLEX_UNIT_SP, sp);
     }
 
     private static void updateWidget(Context context, AppWidgetManager mgr, int appWidgetId) {
@@ -57,8 +84,11 @@ public class PerdeWidgetProvider extends AppWidgetProvider {
             case "blockall": label = "Trafik durdu"; break;
             default: label = "Kapalı"; break;
         }
+        float scale = widgetScale(mgr, appWidgetId);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_perde);
         views.setTextViewText(R.id.widget_status, label);
+        setSp(views, R.id.widget_title, 15f * scale);
+        setSp(views, R.id.widget_status, 11f * scale);
         Intent toggle = new Intent(context, PerdeWidgetProvider.class);
         toggle.setAction(ACTION_TOGGLE);
         PendingIntent pi = PendingIntent.getBroadcast(

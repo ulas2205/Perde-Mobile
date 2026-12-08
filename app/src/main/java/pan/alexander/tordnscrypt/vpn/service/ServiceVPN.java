@@ -51,6 +51,22 @@ public class ServiceVPN extends VpnService {
         attachBaseContext(ctx);
     }
 
+    /** Sisteme bağlı gerçek VpnService (PerdeVpnService.onCreate yazar).
+     *  Bu nesne bağlı olmadığı için protect() burada sonuç vermez; native
+     *  iletim soketlerini gerçek servise korutmak gerekir (yoksa direkt
+     *  modda soketler tünele geri döner, internet kesilir). */
+    public static volatile VpnService realVpnService = null;
+
+    @Override
+    public boolean protect(int fd) {
+        try {
+            VpnService real = realVpnService;
+            if (real != null && real != this) return real.protect(fd);
+        } catch (Exception ignored) {
+        }
+        return super.protect(fd);
+    }
+
     public native long jni_init(int sdk);
 
     public native void jni_start(long context);

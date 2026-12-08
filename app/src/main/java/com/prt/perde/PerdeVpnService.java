@@ -88,6 +88,7 @@ public class PerdeVpnService extends VpnService {
     @Override
     public void onCreate() {
         super.onCreate();
+        pan.alexander.tordnscrypt.vpn.service.ServiceVPN.realVpnService = this;
         createNotificationChannel();
     }
 
@@ -107,6 +108,8 @@ public class PerdeVpnService extends VpnService {
         } else if ("com.prt.perde.BLOCK_ALL".equals(action)) {
             // Tum trafigi durdur: paket iletimi olmayan kara delik tunel
             startBlackholeTunnel();
+        } else if ("com.prt.perde.START_MONITOR".equals(action)) {
+            new Thread(this::startMonitorTunnel, "PerdeMonitor").start();
         } else if ("com.prt.perde.START_TOR".equals(action)) {
             // Faz 2: Tor kanalı - ANR engeli: ağır iş arka planda
             new Thread(this::startTorChannel, "PerdeTor").start();
@@ -213,35 +216,72 @@ public class PerdeVpnService extends VpnService {
         }
     }
 
-    /** Varsayılan tünel: 10.0.0.2 adresi, tüm trafiğe route */
-    private void startDefaultTunnel() {
-        // Önceki kanalları kapat
+    /** İzleme tüneli: kanal (Tor/WG) kapalıyken de Bağlantılar dolsun diye
+     *  trafiği SOCKS'siz direkt iletir; kayıtlar ServiceVPN callback'lerinden gelir.
+     *  Engelli uygulamalar/global durdurma yine callback kararıyla uygulanır. */
+    private void startMonitorTunnel() {
         stopTor();
         closeTunnel();
         stopping = false;
         connected = false;
 
         Builder builder = new Builder();
-        builder.setSession(getString(R.string.app_name));
+        builder.setSession(getString(R.string.app_name) + " İzleme");
         builder.addAddress("10.2.0.2", 32);
         builder.addRoute("0.0.0.0", 0);
-        // Varsayılan DNS
         builder.addDnsServer("1.1.1.1");
         applyOptionalIpv6(builder);
         applyExcludedApps(builder);
+        // Kendi soketlerimiz (native direkt iletim) tunelden disari cikmali;
+        // yoksa tünele geri donup kisir dongu olur. Diger uygulamalar yakalanir.
+        try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
         try {
             tunnel = builder.establish();
         } catch (Exception e) {
-            Log.e(TAG, "Tünel kurulamadı", e);
+            Log.e(TAG, "İzleme tüneli kurulamadı", e);
             tunnel = null;
         }
-        if (tunnel != null) {
-            connected = true;
-            applyBlockedApps();
-            sendTunnelStatusBroadcast("Bağlı", "1.1.1.1");
-        } else {
-            sendTunnelStatusBroadcast("Bağlı değil", "1.1.1.1");
+        if (tunnel == null) {
+            sendTunnelStatusBroadcast("Bağlı değil", "VPN kurulamadı");
+            return;
         }
+        connected = true;
+        applyBlockedApps();
+        try {
+            nativeVPN = new pan.alexander.tordnscrypt.vpn.service.ServiceVPN();
+            nativeVPN.initWithContext(this);
+            nativeContext = nativeVPN.jni_init(Build.VERSION.SDK_INT);
+            nativeVPN.jni_start(nativeContext);
+            // SOCKS ayarı YOK: paketler direkt internete iletilir, sadece kayıt tutulur.
+            final int tunFd = tunnel.getFd();
+            final long ctx = nativeContext;
+            final pan.alexander.tordnscrypt.vpn.service.ServiceVPN vpn = nativeVPN;
+            nativeLoopRunning = true;
+            packetThread = new Thread(() -> {
+                try {
+                    Log.i(TAG, "İzleme döngüsü başladı, tun=" + tunFd);
+                    vpn.jni_run(ctx, tunFd, false, 0, false, true, true);
+                } catch (Throwable t) {
+                    Log.e(TAG, "İzleme jni_run hatası", t);
+                } finally {
+                    nativeLoopRunning = false;
+                }
+            });
+            packetThread.setDaemon(true);
+            packetThread.start();
+        } catch (Throwable t) {
+            Log.e(TAG, "İzleme başlatılamadı", t);
+            stopTor();
+            closeTunnel();
+            sendTunnelStatusBroadcast("Bağlı değil", t.getMessage());
+            return;
+        }
+        sendTunnelStatusBroadcast("Bağlı (İzleme)", "1.1.1.1");
+    }
+
+    /** Varsayılan tünel (eski): izleme tüneline yönlendirilir. */
+    private void startDefaultTunnel() {
+        startMonitorTunnel();
     }
 
     // ==================================================================
