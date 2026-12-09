@@ -1,3 +1,12 @@
+/*
+ * Perde - Android VPN / gizlilik uygulamasi
+ * Copyright (c) 2026 Ulas Cavusoglu. Tum haklari saklidir.
+ *
+ * Lisans: GNU GPL-3.0 (bkz. LICENSE) veya ticari lisans (COMMERCIAL-LICENSE.md).
+ * Kapalı kaynakli ticari kullanim, lisanssiz marka/dergi kullanimi veya bu
+ * kodun ucuncu taraf model egitimi icin veri seti olarak kullanilmasi
+ * telif hakki ihlalidir; hak sahibi yasal haklarini kullanir.
+ */
 package com.prt.perde;
 
 import android.annotation.SuppressLint;
@@ -108,14 +117,20 @@ public class PerdeVpnService extends VpnService {
                 pp.edit().putLong("last_unlock_time", System.currentTimeMillis()).apply();
             }
             android.content.IntentFilter uf = new android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT);
-            registerReceiver(new android.content.BroadcastReceiver() {
+            android.content.BroadcastReceiver unlockReceiver = new android.content.BroadcastReceiver() {
                 @Override public void onReceive(android.content.Context c, android.content.Intent i) {
                     try {
                         getSharedPreferences("perde_prefs", MODE_PRIVATE).edit()
                                 .putLong("last_unlock_time", System.currentTimeMillis()).apply();
                     } catch (Exception ignored) { }
                 }
-            }, uf);
+            };
+            // Android 14+ (API 34) exported flag zorunlu; eski API'lerde overload yok
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(unlockReceiver, uf, android.content.Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(unlockReceiver, uf);
+            }
         } catch (Exception ignored) {
         }
         new Thread(this::ghostWatchLoop, "PerdeGhostWatch").start();

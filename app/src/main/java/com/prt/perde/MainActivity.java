@@ -1,3 +1,12 @@
+/*
+ * Perde - Android VPN / gizlilik uygulamasi
+ * Copyright (c) 2026 Ulas Cavusoglu. Tum haklari saklidir.
+ *
+ * Lisans: GNU GPL-3.0 (bkz. LICENSE) veya ticari lisans (COMMERCIAL-LICENSE.md).
+ * Kapalı kaynakli ticari kullanim, lisanssiz marka/dergi kullanimi veya bu
+ * kodun ucuncu taraf model egitimi icin veri seti olarak kullanilmasi
+ * telif hakki ihlalidir; hak sahibi yasal haklarini kullanir.
+ */
 package com.prt.perde;
 
 import android.app.Activity;
@@ -670,6 +679,24 @@ public class MainActivity extends Activity {
         exportBtn.setOnClickListener(v -> exportLog());
         logCard.addView(exportBtn);
 
+        // ---- Hakkinda / Telif bildirimi ----
+        LinearLayout aboutCard = card(pageLog);
+        aboutCard.addView(text("Hakkında", 14, true, C_TEXT));
+        TextView aboutTv = text("", 11, false, C_DIM);
+        aboutTv.setText("Perde — Android VPN / gizlilik uygulaması\n"
+                + "Copyright © 2026 Ulaş Çavuşoğlu. Tüm hakları saklıdır.\n\n"
+                + "Bu uygulama GNU GPL-3.0 lisanslıdır (LICENSE). Kapalı kaynaklı "
+                + "ticari kullanım, lisans almadan marka/logo kullanımı veya bu kodu "
+                + "üçüncü taraf model eğitimi için veri seti olarak kullanmak "
+                + "telif hakkı ihlalidir; hak sahibi yasal haklarını kullanır.\n\n"
+                + "Ticari lisans: github.com/ulas2205/issues\n"
+                + "Uygulama sürümü: " + appVersion());
+        aboutCard.addView(aboutTv);
+        Button licenseBtn = accentButton("Lisans koşullarını göster");
+        licenseBtn.setLayoutParams(topMargin(licenseBtn.getLayoutParams(), 8));
+        licenseBtn.setOnClickListener(v -> showLicenseDialog());
+        aboutCard.addView(licenseBtn);
+
         // Alt sekme cubugu
         LinearLayout bottomNav = new LinearLayout(this);
         bottomNav.setOrientation(LinearLayout.HORIZONTAL);
@@ -1163,6 +1190,48 @@ public class MainActivity extends Activity {
             startActivity(Intent.createChooser(send, "Günlüğü paylaş"));
         } catch (Exception e) {
             Toast.makeText(this, "Dışa aktarılamadı", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Uygulama surumu (PaketManager'dan; buildConfig'a guvenilmez). */
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " ("
+                    + getPackageManager().getPackageInfo(getPackageName(), 0).versionCode + ")";
+        } catch (Exception e) {
+            return "bilinmiyor";
+        }
+    }
+
+    /** Lisans koşullari penceresi: GPL-3.0 + ticari lisans ozeti. */
+    private void showLicenseDialog() {
+        String body = "Perde — Copyright © 2026 Ulaş Çavuşoğlu\n\n"
+                + "LİSANS (GPL-3.0)\n"
+                + "Bu yazılım GNU Genel Kamu Lisansı sürüm 3 kapsamında lisanslıdır. "
+                + "Tam metin: LICENSE dosyası.\n\n"
+                + "TİCARİ LİSANS\n"
+                + "Kapalı kaynaklı ticari kullanım için ticari lisans gerekir "
+                + "(COMMERCIAL-LICENSE.md). İletişim: github.com/ulas2205/issues\n\n"
+                + "YASAL HAKLAR\n"
+                + "Lisanssız kapalı kaynaklı ticari kullanım, lisans almadan marka/logo "
+                + "kullanımı veya bu kodu üçüncü taraf model eğitimi için veri seti "
+                + "olarak kullanmak telif hakkı ihlali ve ticari sır ihlali sayılır. "
+                + "Telif hakkı sahibi; telif hakkı, marka, ticari sır, sözleşme ve "
+                + "haksız rekabet davaları dahil tüm yasal haklarını kullanır.\n\n"
+                + "GARANTİ REDDİ\n"
+                + "Program \"AS IS\" esasıyla, hiçbir garanti verilmeksizin sunulur.";
+        try {
+            ScrollView sv = new ScrollView(this);
+            TextView tv = text(body, 12, false, C_TEXT);
+            tv.setPadding(dp(20), dp(20), dp(20), dp(20));
+            sv.addView(tv);
+            new AlertDialog.Builder(this)
+                    .setTitle("Lisans ve yasal koşullar")
+                    .setView(sv)
+                    .setPositiveButton("Kapat", null)
+                    .show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Lisans metni gösterilemedi", Toast.LENGTH_SHORT).show();
         }
     }
 
